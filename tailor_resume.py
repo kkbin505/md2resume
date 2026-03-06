@@ -1,5 +1,6 @@
 import os
 import re
+import argparse
 import markdown
 from openai import OpenAI
 from dotenv import load_dotenv
@@ -12,7 +13,7 @@ from io import BytesIO
 # Load environment variables
 load_dotenv()
 
-def tailor_resume(master_resume_path, job_description_path, output_md_path):
+def tailor_resume(master_resume_path, job_description_path, output_md_path, focus_section=None, user_thoughts=None):
     print(f"Reading {master_resume_path} and {job_description_path}...")
     
     with open(master_resume_path, 'r', encoding='utf-8') as f:
@@ -50,13 +51,12 @@ Tone & Style: Maintain a Senior Expert tone. Use strong action verbs (Spearheade
    Start directly with `# Your Name`.
 
 Tailored resume should remain in single A4 page.
-
-职位描述：
-{job_description}
-
-我的简历：
-{master_resume}
 """
+
+    if focus_section and user_thoughts:
+        prompt += f"\n\nSPECIAL FOCUS (User's Thought):\nIn the section '{focus_section}', please incorporate these specific thoughts: {user_thoughts}\n"
+
+    prompt += f"\n职位描述：\n{job_description}\n\n我的简历：\n{master_resume}\n"
 
     print(f"Calling OpenAI API ({model})...")
     response = client.chat.completions.create(
@@ -238,10 +238,15 @@ def extract_company_name(job_description):
     return name
 
 def main():
+    parser = argparse.ArgumentParser(description="Tailor resume and generate PDF.")
+    parser.add_argument("file", nargs="?", help="Existing markdown file for direct PDF conversion.")
+    parser.add_argument("-i", "--interactive", action="store_true", help="Run in interactive mode to focus on specific sections.")
+    args = parser.parse_args()
+
     # If a markdown file is provided as an argument, directly convert it to PDF
-    if len(sys.argv) > 1:
-        file_path = sys.argv[1]
-        if file_path.endswith('.md') and os.path.exists(file_path):
+    if args.file and args.file.endswith('.md'):
+        file_path = args.file
+        if os.path.exists(file_path):
             print(f"Direct conversion mode: {file_path}")
             pdf_path = file_path.replace('.md', '.pdf')
             with open(file_path, 'r', encoding='utf-8') as f:
@@ -258,12 +263,40 @@ def main():
     # Use the first .txt file in input as job description if specific name not found
     job_description_path = os.path.join(input_dir, 'job_description.txt')
     
-    # Fallback to any .txt in input if job_description.txt doesn't exist
+    # Fallback logics...
     if not os.path.exists(job_description_path):
-        txt_files = [f for f in os.listdir(input_dir) if f.endswith('.txt')]
+        txt_files = sorted([f for f in os.listdir(input_dir) if f.endswith('.txt')])
         if txt_files:
             job_description_path = os.path.join(input_dir, txt_files[0])
             print(f"Using {job_description_path} as job description.")
+
+    focus_section = None
+    user_thoughts = None
+
+    if args.interactive:
+        print("\n--- Interactive Mode ---")
+        if not os.path.exists(master_resume_path):
+            print(f"Error: {master_resume_path} not found.")
+            sys.exit(1)
+            
+        with open(master_resume_path, 'r', encoding='utf-8') as f:
+            content = f.read()
+        
+        # Simple regex to find sections (lines starting with ##)
+        sections = re.findall(r'^##\s+(.*)', content, re.MULTILINE)
+        if sections:
+            print("Detected sections:")
+            for i, sec in enumerate(sections, 1):
+                print(f"[{i}] {sec}")
+            
+            choice = input("\nEnter section number to focus on (or Enter to skip): ").strip()
+            if choice.isdigit() and 1 <= int(choice) <= len(sections):
+                focus_section = sections[int(choice)-1]
+                user_thoughts = input(f"Enter your thoughts for '{focus_section}': ").strip()
+        else:
+            print("No ## sections detected. Using full resume tailoring.")
+            user_thoughts = input("Enter your specific thoughts/instructions: ").strip()
+            focus_section = "General"
 
     if not os.path.exists(master_resume_path):
         print(f"Error: {master_resume_path} not found.")
@@ -287,7 +320,7 @@ def main():
         os.makedirs(output_dir)
 
     try:
-        tailored_content = tailor_resume(master_resume_path, job_description_path, output_md_path)
+        tailored_content = tailor_resume(master_resume_path, job_description_path, output_md_path, focus_section, user_thoughts)
         convert_to_pdf(tailored_content, output_pdf_path)
         print(f"\nSuccess! Files generated:\n- {output_md_path}\n- {output_pdf_path}")
         print("Done!")
