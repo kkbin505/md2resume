@@ -1,6 +1,7 @@
 .env
 __pycache__/
-input/
+input/*
+!input/*.example
 output/
 *.pdf
 .DS_Store

@@ -8,6 +8,7 @@ from weasyprint import HTML, CSS
 import sys
 import qrcode
 import base64
+import json
 from io import BytesIO
 
 # Load environment variables
@@ -29,40 +30,50 @@ def tailor_resume(master_resume_path, job_description_path, output_md_path, focu
 
     model = os.getenv("MODEL_NAME", "gpt-4o")
 
+    system_message = (
+        "You are an elite Silicon Valley Technical Career Coach and Resume Strategist. "
+        "Your expertise lies in translating veteran engineering experience into high-impact, "
+        "concise narratives that match specific JD requirements perfectly without losing the 'soul' of the original experience."
+    )
+
+    # Load user specific profile/guidance from input/config.json if it exists
+    user_info = "Role: Professional Technical Candidate."
+    config_path = os.path.join(os.path.dirname(master_resume_path), 'config.json')
+    if os.path.exists(config_path):
+        try:
+            with open(config_path, 'r', encoding='utf-8') as f:
+                config = json.load(f)
+                user_info = f"Candidate Profile: {config.get('candidate_profile', '')}\n\nStrategic Guidance: {config.get('tailoring_guidance', '')}"
+        except Exception as e:
+            print(f"Warning: Could not read config.json: {e}")
+
     prompt = f"""
-Role: You are an expert Technical Career Strategist and Resume Optimizer.
+{user_info}
 
-Task: Tailor my Markdown resume to the provided Job Description (JD).
+Task: Tailor the provided Markdown Resume to the Job Description (JD).
 
-Strategic Guidelines:
+STRATEGIC INSTRUCTIONS:
+1. **Organic Integration**: If the user provides specific "thoughts" or "focus", do NOT just append them. Weave them naturally into the bullet points or the summary of the relevant section.
+2. **Context-Aware Mapping**: Bridge the technical background to the JD requirements.
+3. **Keyword Visibility**: Bold the 5-10 most critical technical keywords from the JD when they appear in the resume.
+4. **Seniority & Impact**: Maintain a "Senior Expert" tone. Use advanced verbs (Architected, Orchestrated, Synthesized).
+5. **Flow over Filling**: Ensure the entire document remains a cohesive narrative. One A4 page maximum.
 
-Bridge the Skills: Don't just list my auto experience; frame it as a strength for this JD. (e.g., if the JD is for UAVs, frame my NVH expertise as 'advanced structural dynamics and vibration control for aerial platforms').
-
-Keyword Optimization: Naturally integrate the 5-10 most critical technical keywords from the JD (e.g., "cae-test correlation", "tire modeling", "fatigue analysis").
-
-Bold: High light the keywords in the resume regarding the job description.
-
-Avoid Over-engineering: Do NOT invent experiences. Use my existing projects: SimpleTx (Open source RC), Gyroflow Data Plot, and my MaxLinear Capstone to prove my modern tech stack.
-
-Tone & Style: Maintain a Senior Expert tone. Use strong action verbs (Spearheaded, Optimized, Engineered). Keep the "NVIDIA-style" minimalist Markdown format.
-
-6. **Output Format**: Return ONLY the Markdown content.
-   Do NOT include YAML headers, CSS, or markdown code blocks (```).
-   Start directly with `# Your Name`.
-
-Tailored resume should remain in single A4 page.
+6. **Markdown Layout**: Use ONLY Standard Markdown. For lists, use ONE item per line starting with `* `. DO NOT pack multiple list items onto a single line with `*` as separators.
+7. **Output Format**: Return ONLY the Markdown content. No YAML, no code blocks, no introduction.
 """
 
     if focus_section and user_thoughts:
-        prompt += f"\n\nSPECIAL FOCUS (User's Thought):\nIn the section '{focus_section}', please incorporate these specific thoughts: {user_thoughts}\n"
+        prompt += f"\n\nUSER'S CUSTOM THOUGHTS for section '{focus_section}':\n> {user_thoughts}\n"
+        prompt += f"Instruction: Seamlessly integrate the above thoughts into the '{focus_section}' section of the resume. Maintain the flow.\n"
 
-    prompt += f"\n职位描述：\n{job_description}\n\n我的简历：\n{master_resume}\n"
+    prompt += f"\nJOB DESCRIPTION:\n{job_description}\n\nMASTER RESUME (MARKDOWN):\n{master_resume}\n"
 
     print(f"Calling OpenAI API ({model})...")
     response = client.chat.completions.create(
         model=model,
         messages=[
-            {"role": "system", "content": "You are a professional resume writer specializing in high-density, one-page technical resumes."},
+            {"role": "system", "content": system_message},
             {"role": "user", "content": prompt}
         ],
         temperature=0.7
@@ -104,14 +115,18 @@ def convert_to_pdf(md_content, output_pdf_path, css_path=None):
     cleaned_md = re.sub(r'^(yaml\s+)?---\s*.*?\s*---\s*', '', md_content, flags=re.DOTALL | re.MULTILINE)
     
     # Convert Markdown to HTML
-    html_content = markdown.markdown(cleaned_md, extensions=['extra', 'smarty'])
+    html_content = markdown.markdown(cleaned_md, extensions=['extra', 'smarty', 'sane_lists', 'nl2br'])
     
     # Get QR code URL
-    qr_url = "https://jackli.net"
-    qr_url_path = os.path.join('input', 'qr_url.txt')
-    if os.path.exists(qr_url_path):
-        with open(qr_url_path, 'r', encoding='utf-8') as f:
-            qr_url = f.read().strip()
+    qr_url = "https://your-portfolio.net"
+    config_path = os.path.join('input', 'config.json')
+    if os.path.exists(config_path):
+        try:
+            with open(config_path, 'r', encoding='utf-8') as f:
+                config = json.load(f)
+                qr_url = config.get('qr_url', qr_url)
+        except:
+            pass
     
     qr_code_base64 = generate_qr_code(qr_url)
     
@@ -121,34 +136,40 @@ def convert_to_pdf(md_content, output_pdf_path, css_path=None):
     <html>
     <head>
         <meta charset="utf-8">
+        <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
         <style>
             @page {{
                 margin: 0.4in 0.5in;
                 size: A4;
             }}
             body {{
-                font-family: 'Helvetica', 'Arial', sans-serif;
-                font-size: 10pt;
-                line-height: 1.25;
-                color: #333;
+                font-family: 'Helvetica', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                font-size: 10.0pt;
+                line-height: 1.35;
+                color: #000;
                 margin: 0;
                 padding: 0;
+                -webkit-font-smoothing: antialiased;
             }}
-            h1 {{ 
-                text-align: center; 
+            h1 {{
+                text-align: center;
+                font-family: 'Inter', sans-serif;
+                font-weight: 700;
                 font-size: 18pt;
-                margin: 0 0 1px 0;
-                color: #2c3e50; 
-                line-height: 1.1;
-                /* Name usually is at the very top */
+                margin: 0 0 -2px 0;
+                color: #111;
+                letter-spacing: -0.5px;
             }}
             /* Specific Job Title / Subheading */
             body > p:first-of-type {{
                 text-align: center;
-                font-weight: bold;
-                font-size: 10.5pt;
+                font-family: 'JetBrains Mono', monospace;
+                font-weight: 500;
+                font-size: 10pt;
+                text-transform: uppercase;
+                letter-spacing: 1px;
                 margin: 0 0 2px 0;
-                color: #000;
+                color: #444;
             }}
             /* Contact Info Line */
             body > p:nth-of-type(2) {{
@@ -158,23 +179,31 @@ def convert_to_pdf(md_content, output_pdf_path, css_path=None):
                 color: #555;
             }}
             h2 {{ 
-                font-size: 11pt;
-                color: #2c3e50; 
-                border-bottom: 1px solid #2c3e50; 
-                margin: 8px 0 3px 0;
-                padding-bottom: 2px;
+                font-family: 'JetBrains Mono', monospace;
+                font-weight: 700;
+                font-size: 11.5pt;
+                color: #111; 
+                border-bottom: 2px solid #ccc; 
+                margin: 10px 0 4px 0;
+                padding-bottom: 1px;
                 text-transform: uppercase;
+                letter-spacing: 0.5px;
                 clear: both;
             }}
             h3 {{ 
                 font-size: 10pt;
-                margin: 5px 0 2px 0;
-                color: #34495e; 
+                font-weight: 600;
+                margin: 6px 0 2px 0;
+                color: #111; 
                 display: flex;
                 justify-content: space-between;
             }}
             p {{
-                margin: 2px 0;
+                margin: 3px 0;
+            }}
+            a {{
+                color: #000;
+                text-decoration: underline;
             }}
             ul {{ 
                 padding-left: 15px; 
@@ -183,7 +212,13 @@ def convert_to_pdf(md_content, output_pdf_path, css_path=None):
             li {{ 
                 margin-bottom: 1px; 
             }}
-            strong {{ color: #000; }}
+            strong, em, i, b, span, li {{ 
+                color: #000 !important; 
+            }}
+            
+            p, h1, h2, h3, div {{
+                color: #000 !important;
+            }}
             
             /* Tight Section Spacing Control */
             .section-break {{
@@ -200,7 +235,7 @@ def convert_to_pdf(md_content, output_pdf_path, css_path=None):
             }}
         </style>
     </head>
-    <body>
+    <body style="color: #000 !important;">
         <img id="qr-code" src="{qr_code_base64}" alt="QR Code">
         {html_content}
     </body>
