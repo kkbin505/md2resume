@@ -5,3 +5,8 @@ input/*
 output/
 *.pdf
 .DS_Store
+inspect_signals.py
+temp_ats_test.json
+temp_candidate_signals.json
+*.json
+test_extraction.py
