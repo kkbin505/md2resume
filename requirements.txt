@@ -4,3 +4,4 @@ weasyprint
 markdown
 qrcode
 Pillow
+gradio

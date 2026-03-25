@@ -1,36 +1,78 @@
-# Resume Tailor & PDF Generator
+# 🚀 AI-Powered Resume Tailor: Multi-Engine Strategic Optimization
 
-这是一个使用 OpenAI API 自动根据职位描述（JD）优化简历并生成 PDF 的脚本。
+A professional, high-impact tool for mechanical and technical engineers to strategically tailor resumes to specific Job Descriptions (JD). Unlike simple keyword stuffers, this system uses a multi-layered engine architecture to ensure your experience is re-framed with seniority and accuracy while maintaining a rock-solid, single-page A4 layout.
 
-## 功能
-- 从 `input/` 目录读取 `master_resume.md` 和职位描述文件（`.txt`）。
-- **自动检测公司名**：脚本会自动分析 JD 并提取公司名称，用于命名输出文件。
-- 调用 OpenAI API (或兼容接口) 进行简历润色。
-- 在 `output/` 目录生成优化后的 `resume_公司名.md`。
-- 在 `output/` 目录生成高质量的 `resume_公司名.pdf`。
+## ✨ Key Features
 
-## 安装步骤
+- **🎯 Multi-Engine Architecture**:
+  - **Extraction Engine (GPT-4o-mini)**: Performs cross-analysis of your Master Resume and the JD.
+  - **ATS Matching Engine (Deterministic Rules)**: Provides a transparent, weighted score (0-100) based on critical skills and tools.
+  - **Optimization Engine**: Recommends missing keywords and "strategic synonyms" (e.g., mapping vibration analysis to UAV stability).
+  - **Audit Engine (LLM-based)**: A final pass to detect hallucinations, factual inconsistencies, or readability issues.
+- **🖥️ Premium GUI (Gradio)**:
+  - **Real-time Preview**: Markdown-to-HTML rendering that mirrors the final PDF's layout.
+  - **Live Scoring**: See your ATS score update instantly as you edit.
+  - **Audit Feedback**: View suggestions and warnings from the AI Audit layer before you export.
+- **📄 Professional PDF Engine**: Generates a compact, high-density A4 resume with **QR Code integration** for portfolios or LinkedIn.
+- **🔒 Privacy by Design**: All personal resumes and tailored outputs are kept in `input/` and `output/` folders, which are strictly ignored by git to prevent accidental exposure of PII.
 
-1. **克隆仓库或下载文件**
-2. **安装 Python 依赖**
+## 🛠️ Installation
+
+1. Clone the repository:
+   ```bash
+   git clone https://github.com/kkbin505/md2resume.git
+   cd md2resume
+   ```
+
+2. Install Python dependencies:
    ```bash
    pip install -r requirements.txt
    ```
-3. **配置环境变量**
-   - 复制 `.env.example` 并重命名为 `.env`。
-   - 填入你的 `OPENAI_API_KEY` 和 `OPENAI_BASE_URL`。
-4. **准备输入文件**
-   - 将你的简历放在 `input/master_resume.md`。
-   - 将职位描述放在 `input/job_description.txt` (或任何 `.txt` 文件)。
-5. **运行脚本**
+   *Note: [WeasyPrint](https://doc.courtbouillon.org/weasyprint/stable/first_steps.html#installation) may require additional system libraries for PDF rendering (Gtk, Pango, etc.).*
+
+3. Set up environment variables:
+   Create a `.env` file in the root directory:
+   ```env
+   OPENAI_API_KEY=your_api_key_here
+   OPENAI_BASE_URL=https://api.openai.com/v1  # Optional
+   MODEL_NAME=gpt-4o                        # Recommended for rewrite
+   ```
+
+## 🚀 Usage
+
+### 🎨 GUI Mode (Highly Recommended)
+Experience the full workflow including real-time editing and audit reports:
+```bash
+python md2resume_gui.py
+```
+
+### ⌨️ CLI Mode
+1. **Normal Tailoring**:
+   Place your resume at `input/master_resume.md` and the JD at `input/job_description.txt`.
    ```bash
    python tailor_resume.py
    ```
+2. **Interactive Mode**:
+   Focus AI attention on specific resume sections (e.g., 'Core Experience').
+   ```bash
+   python tailor_resume.py -i
+   ```
+3. **Direct PDF Conversion**:
+   Convert an existing markdown file to the professional A4 layout:
+   ```bash
+   python tailor_resume.py output/resume_target.md
+   ```
 
-## 注意事项 (Windows 用户)
-`weasyprint` 在 Windows 上可能需要安装 GTK+ 运行时环境。
-如果运行时报错找不到 DLL，请参考 [WeasyPrint 文档](https://doc.courtbouillon.org/weasyprint/stable/first_steps.html#windows) 安装 GTK。
+## 📂 Project Organization
 
-## 自定义
-- 你可以修改 `tailor_resume.py` 中的提示词 (Prompt) 以获得不同的润色风格。
-- 你可以修改脚本中的 CSS 样式来调整 PDF 的外观。
+- `input/`: Personal resumes, JDs, and `config.json` (Ignored by git).
+- `output/`: Generated tailored markdown and final PDFs (Ignored by git).
+- `input/master_resume.md`: Your comprehensive engineering background.
+- `input/config.json`: Store your QR code URL and candidate profile.
+
+## 🛡️ Privacy & Security
+- **No PII Leaks**: Any files in `input/` that are not `.example` are ignored. Always use the `.example` templates for non-sensitive documentation.
+- **No API Keys in Code**: The system uses `.env` for key management.
+
+## ⚖️ License
+MIT License
