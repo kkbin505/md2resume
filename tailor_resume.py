@@ -10,6 +10,108 @@ import qrcode
 import base64
 import json
 from io import BytesIO
+import ast
+
+class KeywordRegularizer:
+    """
+    Module for semantic regularization of keywords based on an ontology.
+    It maps various technical terms to their canonical base forms.
+    """
+    
+    def __init__(self, ontology_path='Keyword.json'):
+        self.ontology_path = ontology_path
+        self.ontology = self._load_ontology()
+        self.synonym_map = self._build_synonym_map()
+
+    def _load_ontology(self):
+        """Loads the ontology from the specified JSON/Python file."""
+        if not os.path.exists(self.ontology_path):
+            # Attempt to find it in the same directory as the script
+            script_dir = os.path.dirname(os.path.abspath(__file__))
+            alt_path = os.path.join(script_dir, self.ontology_path)
+            if os.path.exists(alt_path):
+                self.ontology_path = alt_path
+            else:
+                return {}
+            
+        try:
+            with open(self.ontology_path, 'r', encoding='utf-8') as f:
+                content = f.read()
+            
+            # Clean up the content to extract the dictionary
+            content = re.sub(r'^\s*ATS_ONTOLOGY\s*=\s*', '', content)
+            content = content.strip().rstrip(';')
+            
+            try:
+                return json.loads(content)
+            except json.JSONDecodeError:
+                return ast.literal_eval(content)
+        except Exception as e:
+            return {}
+
+    def _build_synonym_map(self):
+        """Builds a flat mapping from keywords to canonical keys."""
+        mapping = {}
+        
+        def process_category(data, parent_key=""):
+            if isinstance(data, dict):
+                if "base" in data and "expand" in data:
+                    canonical_name = parent_key.lower()
+                    for word in data.get("base", []):
+                        mapping[self._normalize(word)] = canonical_name
+                    for word in data.get("expand", []):
+                        mapping[self._normalize(word)] = canonical_name
+                else:
+                    for key, value in data.items():
+                        process_category(value, key)
+        
+        process_category(self.ontology)
+        return mapping
+
+    def _normalize(self, text):
+        """Standard normalization for keyword matching."""
+        if not text:
+            return ""
+        text = text.lower().strip()
+        text = re.sub(r"[-_/]", " ", text)
+        text = re.sub(r"[^a-z0-9\s]", "", text)
+        text = re.sub(r"\s+", " ", text)
+        return text
+
+    def regularize(self, keyword):
+        """Maps a given keyword to its canonical form."""
+        normalized = self._normalize(keyword)
+        return self.synonym_map.get(normalized, normalized)
+
+    def is_match(self, kw1, kw2):
+        """Checks if two keywords are semantically equivalent."""
+        reg1 = self.regularize(kw1)
+        reg2 = self.regularize(kw2)
+        if reg1 == reg2:
+            return True
+        norm1 = self._normalize(kw1)
+        norm2 = self._normalize(kw2)
+        if norm1 and norm2:
+            if norm1 in norm2 or norm2 in norm1:
+                return True
+        return False
+
+    def regularize_list(self, keywords):
+        """Regularizes a list of keywords and deduplicates."""
+        if not keywords:
+            return []
+        regularized = [self.regularize(kw) for kw in keywords]
+        seen = set()
+        result = []
+        for item in regularized:
+            if item not in seen:
+                result.append(item)
+                seen.add(item)
+        return result
+
+# Singleton instance
+regularizer = KeywordRegularizer()
+
 
 # Load environment variables
 load_dotenv()
@@ -25,6 +127,48 @@ def pick_model(task_type):
         return "gpt-4.1-mini"
     else:
         return "gpt-4o-mini"
+
+def fix_markdown_list_spacing(text):
+    """
+    Ensure list symbols (*) have a blank line before them, 
+    otherwise PDF engine might not render them as dots.
+    """
+    lines = text.split('\n')
+    fixed_lines = []
+    for i in range(len(lines)):
+        current_line = lines[i]
+        # If line is a list item (* or -)
+        if re.match(r'^\s*[\*\-]\s+', current_line):
+            # If previous line exists, is not empty, and is not a header
+            if i > 0 and fixed_lines[-1].strip() != "" and not fixed_lines[-1].startswith('#'):
+                fixed_lines.append("")
+        fixed_lines.append(current_line)
+    return '\n'.join(fixed_lines)
+
+def post_process_highlighting(text, jd_signals):
+    """
+    Automatically bold JD keywords in the final resume.
+    """
+    if not jd_signals:
+        return text
+
+    keywords_to_bold = set()
+    # Collect keywords from all relevant JD fields
+    for field in ["must_have_keywords", "nice_to_have_keywords", "tools", "focus_areas"]:
+        if field in jd_signals:
+            keywords_to_bold.update(jd_signals.get(field, []))
+
+    processed_text = text
+    # Sort by length descending to avoid partial matching overlapping longer terms
+    for kw in sorted(keywords_to_bold, key=len, reverse=True):
+        if not kw or len(kw) < 2:
+            continue
+        
+        # Match word boundaries, making sure it's not already bolded
+        pattern = re.compile(rf'(?<!\*\*)\b({re.escape(kw)})\b(?!\*\*)', re.IGNORECASE)
+        processed_text = pattern.sub(r'**\1**', processed_text)
+        
+    return processed_text
 
 def tailor_resume(master_resume_path, job_description_path, output_md_path, focus_section=None, user_thoughts=None, jd_signals=None, optimization_data=None):
     print(f"Reading {master_resume_path} and {job_description_path}...")
@@ -67,30 +211,44 @@ def tailor_resume(master_resume_path, job_description_path, output_md_path, focu
     prompt = f"""
 {user_info}
 
-Task: Tailor the provided Markdown Resume to the Job Description (JD).
+Task: Tailor the resume for ATS optimization.
 
-STRATEGIC INSTRUCTIONS:
-1. **Organic Integration**: If the user provides specific "thoughts" or "focus", do NOT just append them. Weave them naturally into the bullet points or the summary of the relevant section.
-2. **Context-Aware Mapping**: Bridge the technical background to the JD requirements.
-3. **Keyword Visibility**: Bold the 5-10 most critical technical keywords from the JD when they appear in the resume. 
-4. **Seniority & Impact**: Maintain a "Senior Expert" tone. Use advanced verbs (Architected, Orchestrated, Synthesized).
-5. **Flow over Filling**: Ensure the entire document remains a cohesive narrative. One A4 page maximum when converted to PDF.
-6. **Markdown Layout**: Use ONLY Standard Markdown. For lists, use ONE item per line starting with `* `. 
-7. **Blank Lines**: ALWAYS insert a blank line before starting any list (e.g., after a company header or section title). This is critical for PDF rendering.
-8. **Output Format**: Return ONLY the Markdown content. No YAML, no code blocks, no introduction.
-9. **Atomic Bullet Points**: Split experience into 2–3 atomic bullets per project/role. 
-   - One idea per bullet.
-   - Action + Outcome structure.
-   - Max 2 lines per bullet.
-   - No merged sentences or paragraph formatting.
-10. **Keep all technical details accurate (NVH, simulation, UAV, etc.)**
-11. **Use strong action verbs**
-12. **Quantify impact wherever possible**
-13. **Avoid generic AI-style phrases**
-14. **Make it sound like an experienced engineer, not a student**
-15. **Keep it concise and ATS-friendly**
-16. **Anti-hallucination**: The system MUST NOT introduce any tool, software, or method not explicitly present in the input master resume.
+CRITICAL RULES:
 
+1. DO NOT rewrite or restructure sentences.
+2. DO NOT replace verbs with stronger synonyms.
+3. DO NOT introduce consulting-style language.
+4. DO NOT change tone or narrative style.
+
+---
+
+ALLOWED ONLY:
+
+1. Bold JD keywords when they already exist in text
+2. Minor clarification without changing sentence structure
+3. Split bullets ONLY if already multiple ideas exist
+
+---
+
+STRICT STYLE:
+
+- Keep original engineering tone
+- Keep original verbs (Led, Developed, Identified)
+- Keep bullet structure unchanged
+- One idea per bullet (only if already present)
+
+---
+
+ANTI-HALLUCINATION:
+
+- NEVER introduce new tools, methods, or metrics
+- ONLY use information explicitly present in resume
+
+---
+
+OUTPUT:
+
+Return ONLY Markdown.
 """
 
     if focus_section and user_thoughts:
@@ -105,11 +263,21 @@ STRATEGIC INSTRUCTIONS:
         prompt += f"- Primary Focus Areas: {', '.join(jd_signals.get('focus_areas', []))}\n"
         prompt += f"- Recommended Tools: {', '.join(jd_signals.get('tools', []))}\n"
         
+        if optimization_data and "authorized_synonyms" in optimization_data:
+            prompt += "\nAUTHORIZED SYNONYM SUBSTITUTIONS (Verified via Ontology):\n"
+            prompt += "The following JD keywords are authorized for use because they are recognized as professional synonyms for experience found in the master resume. You can use these JD terms to improve ATS visibility while remaining factual:\n"
+            for auth in optimization_data["authorized_synonyms"]:
+                prompt += f"- {auth}\n"
+
         if optimization_data and "rewrite_suggestions" in optimization_data:
-            prompt += "\nNON-MANDATORY SKILL HINTS (Check for related experience):\n"
-            prompt += "The following skills are in the JD but missing from the master resume. ONLY include them if they represent a legitimate synonym or if the user has provided specific 'thoughts' that justify their inclusion. DO NOT hallucinate tools the candidate has not used.\n"
-            for suggestion in optimization_data["rewrite_suggestions"]:
-                prompt += f"- [HINT] {suggestion}\n"
+            # Only show rewrite suggestions if they aren't authorized synonyms
+            suggestions = [s for s in optimization_data["rewrite_suggestions"] 
+                          if not any(auth_syn in s for auth_syn in optimization_data.get("authorized_synonyms", []))]
+            if suggestions:
+                prompt += "\nNON-MANDATORY SKILL HINTS (Check for related experience):\n"
+                prompt += "The following skills are in the JD but missing from the master resume. ONLY include them if they represent a legitimate synonym or if the user has provided specific 'thoughts' that justify their inclusion. DO NOT hallucinate tools the candidate has not used.\n"
+                for suggestion in suggestions:
+                    prompt += f"- [HINT] {suggestion}\n"
         
         prompt += "\nINSTRUCTION: Prioritize these signals. Ensure the 'must_have_keywords' are naturally integrated and bolded where applicable. If a keyword is NOT in the master resume, and NOT a synonym of existing experience, DO NOT add it.\n"
 
@@ -130,6 +298,11 @@ STRATEGIC INSTRUCTIONS:
     # Remove markdown code blocks if present
     tailored_resume = re.sub(r'^```(markdown|yaml)?\s*', '', tailored_resume, flags=re.MULTILINE)
     tailored_resume = re.sub(r'\s*```$', '', tailored_resume, flags=re.MULTILINE)
+    
+    # --- Post-processing ---
+    print("Post-processing: Fixing list spacing and highlighting keywords...")
+    tailored_resume = fix_markdown_list_spacing(tailored_resume)
+    tailored_resume = post_process_highlighting(tailored_resume, jd_signals)
 
     with open(output_md_path, 'w', encoding='utf-8') as f:
         f.write(tailored_resume)
@@ -366,11 +539,12 @@ Your task is to extract structured information from a resume/job description and
 
 # EXTRA CONSTRAINTS
 
-- tools field must be a deduplicated set of software/tools only
-- must_have_keywords must be job-critical skills only
-- nice_to_have_keywords must be optional or secondary skills
-- Do not include soft skills (e.g., communication, teamwork, innovation, documentation) in must_have_keywords or tools.
-- Only include technical skills, engineering methods, and domain knowledge.
+1 tools field must be a deduplicated set of software/tools only
+2 must_have_keywords must be job-critical skills only
+3 nice_to_have_keywords must be optional or secondary skills
+4 Do not include soft skills (e.g., communication, teamwork, innovation, documentation) in must_have_keywords or tools.
+5 Only include technical skills, engineering methods, and domain knowledge.
+
 
 ---
 
@@ -389,13 +563,6 @@ Return JSON in this format:
 
 ---
 
-# NORMALIZATION RULES
-
-- merge synonyms (e.g., "matlab/simulink modeling" → "matlab", "simulink")
-- remove duplicates across ALL fields if repeated
-- keep tools strictly unique
-- keep max 8–15 items per list unless absolutely necessary
-
 
 ---
 
@@ -413,6 +580,10 @@ Return ONLY JSON."""
     
     try:
         signals = json.loads(response.choices[0].message.content)
+        # Apply semantic regularization to all keyword lists
+        for field in ["must_have_keywords", "nice_to_have_keywords", "tools", "focus_areas"]:
+            if field in signals:
+                signals[field] = regularizer.regularize_list(signals[field])
         return signals
     except Exception as e:
         print(f"Error parsing JSON from LLM: {e}")
@@ -438,39 +609,22 @@ def normalize(text):
     text = re.sub(r"\s+", " ", text)
     return text
 
-# ---------- 2. synonym map（非常关键） ----------
-SYNONYMS = {
-    "1d cae": ["1d simulation", "system simulation", "cae modeling", "lumped parameter"],
-    "model validation": ["validation", "model verification", "cae test correlation", "correlation", "verification", "mac validation"],
-    "model development": ["modeling", "model build", "simulation development", "fea modeling", "structural design"],
-    "thermal systems": ["thermal management", "thermal simulation", "heat transfer", "fluent"],
-    "electrical systems": ["electrical modeling", "ee systems", "battery management", "bms", "bev3"],
-    "vehicle dynamics": ["vehicle simulation", "dynamics modeling", "chassis dynamics", "suspension kinematics", "structure dynamics"],
-    "powertrain propulsion": ["powertrain", "drivetrain", "bev3", "propulsion systems", "hybrid electric drive"],
-    "matlab": ["simulink matlab", "matlab simulink"],
-    "vba": ["excel vba", "macro"],
-    "python": ["python programming", "ai/ml", "data analysis", "scripting"],
-    "nvh": ["noise and vibration", "acoustics", "vibration analysis", "vibration mitigation"]
-}
-
-# ---------- 3. fuzzy match ----------
+# ---------- 2. fuzzy match ----------
 def is_match(jd_item, cv_item):
+    # Try regularization matching first (using Keyword.json rules)
+    if regularizer.is_match(jd_item, cv_item):
+        return True
+
     jd_n = normalize(jd_item)
     cv_n = normalize(cv_item)
 
     if jd_n == cv_n:
         return True
 
-    # synonym expansion
-    for k, vals in SYNONYMS.items():
-        if jd_n == k and any(normalize(v) == cv_n for v in vals):
-            return True
-        if cv_n == k and any(normalize(v) == jd_n for v in vals):
-            return True
-
     # partial match fallback
-    if jd_n in cv_n or cv_n in jd_n:
-        return True
+    if jd_n and cv_n:
+        if jd_n in cv_n or cv_n in jd_n:
+            return True
 
     return False
 
@@ -637,13 +791,29 @@ def optimize_resume(jd_signals, candidate_signals, raw_resume_text):
     # We return the original text used as input, ensuring no 'faked' lines are added.
     optimized_resume = raw_resume_text
 
+    # ---- Synonym Authorization ----
+    authorized_synonyms = []
+    jd_all = set(jd_signals.get("must_have_keywords", []) + jd_signals.get("tools", []))
+    cv_all = set(candidate_signals.get("must_have_keywords", []) + candidate_signals.get("tools", []) + 
+                 candidate_signals.get("focus_areas", []) + candidate_signals.get("nice_to_have_keywords", []))
+    
+    for jk in jd_all:
+        is_direct = any(jk.lower().strip() == ck.lower().strip() for ck in cv_all)
+        if not is_direct:
+            for ck in cv_all:
+                if regularizer.is_match(jk, ck):
+                    # Identified a bridge
+                    authorized_synonyms.append(f"JD keyword '{jk}' is authorized as it relates to '{ck}' from your resume.")
+                    break # One bridge is enough for authorization
+
     return {
         "missing_skills": missing_skills,
         "rewrite_suggestions": suggestions,
+        "authorized_synonyms": authorized_synonyms,
         "optimized_resume": optimized_resume
     }
 
-def audit_resume(master_resume_text, tailored_resume_text):
+def audit_resume(master_resume_text, tailored_resume_text, authorized_synonyms=None):
     print("Running Final Resume Audit Layer...")
     client = OpenAI(
         api_key=os.getenv("OPENAI_API_KEY"),
@@ -675,7 +845,11 @@ Flag any metrics or impact claims that seem exaggerated or unsupported by the ma
 3. Readability Check (WARNING):
 Flag long sentences (>25 words) or keyword stuffing.
 
-4. Output in JSON:
+4. Synonym Awareness (IMPORTANT):
+The following terms have been verified as synonyms for existing experience. Do NOT flag them as hallucinations:
+{", ".join(authorized_synonyms) if authorized_synonyms else "None."}
+
+5. Output in JSON:
 
 {{
   "hard_skill_hallucinations": [...],
@@ -853,7 +1027,7 @@ def main():
         tailored_content = tailor_resume(master_resume_path, job_description_path, output_md_path, focus_section, user_thoughts, jd_signals=jd_signals, optimization_data=optimization_data)
         
         # Final Audit Layer
-        audit_result = audit_resume(master_resume_content, tailored_content)
+        audit_result = audit_resume(master_resume_content, tailored_content, optimization_data.get("authorized_synonyms"))
         audit_path = os.path.join(output_dir, f'audit_report_{company_name}.json')
         with open(audit_path, 'w', encoding='utf-8') as f:
             json.dump(audit_result, f, indent=2, ensure_ascii=False)

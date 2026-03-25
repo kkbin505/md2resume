@@ -147,7 +147,7 @@ def process_resume(master_file, jd_file, focus_section, user_thoughts):
     md_content = tailor_resume(master_path, jd_path, output_md_path, focus_section, user_thoughts, jd_signals=jd_signals, optimization_data=optimization_data)
     
     # [Step 5] Final Audit
-    audit_report = audit_resume(master_content, md_content)
+    audit_report = audit_resume(master_content, md_content, optimization_data.get("authorized_synonyms"))
     
     # Convert to PDF
     success = convert_to_pdf(md_content, output_pdf_path)
