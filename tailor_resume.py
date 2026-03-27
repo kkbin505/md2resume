@@ -362,9 +362,9 @@ def convert_to_pdf(md_content, output_pdf_path, css_path=None):
                 size: A4;
             }}
             body {{
-                font-family: 'Helvetica', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-                font-size: 10.0pt;
-                line-height: 1.35;
+                font-family: 'Inter', -apple-system, sans-serif;
+                font-size: 9.5pt;
+                line-height: 1.4;
                 color: #000;
                 margin: 0;
                 padding: 0;
@@ -373,11 +373,11 @@ def convert_to_pdf(md_content, output_pdf_path, css_path=None):
             h1 {{
                 text-align: center;
                 font-family: 'Inter', sans-serif;
-                font-weight: 700;
-                font-size: 18pt;
+                font-weight: 800;
+                font-size: 22pt;
                 margin: 0 0 -2px 0;
-                color: #111;
-                letter-spacing: -0.5px;
+                color: #000 !important;
+                letter-spacing: -1px;
             }}
             /* Specific Job Title / Subheading */
             body > p:first-of-type {{
@@ -386,27 +386,28 @@ def convert_to_pdf(md_content, output_pdf_path, css_path=None):
                 font-weight: 500;
                 font-size: 10pt;
                 text-transform: uppercase;
-                letter-spacing: 1px;
+                letter-spacing: 3px;
                 margin: 0 0 2px 0;
-                color: #444;
+                color: #444 !important;
             }}
             /* Contact Info Line */
             body > p:nth-of-type(2) {{
                 text-align: center;
-                font-size: 8.5pt;
+                font-family: 'Inter', sans-serif;
+                font-size: 9pt;
                 margin: 0 0 6px 0;
-                color: #555;
+                color: #555 !important;
             }}
             h2 {{ 
                 font-family: 'JetBrains Mono', monospace;
                 font-weight: 700;
-                font-size: 11.5pt;
-                color: #111; 
-                border-bottom: 2px solid #ccc; 
+                font-size: 11pt;
+                color: #000 !important; 
+                border-bottom: 1.5px solid #000; 
                 margin: 10px 0 4px 0;
-                padding-bottom: 1px;
+                padding-bottom: 2px;
                 text-transform: uppercase;
-                letter-spacing: 0.5px;
+                letter-spacing: 1px;
                 clear: both;
             }}
             h3 {{ 
