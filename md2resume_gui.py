@@ -7,6 +7,7 @@ from tailor_resume import (
     extract_company_name, 
     generate_qr_code, 
     extract_jd_signals, 
+    extract_resume_signals,
     match_ats, 
     optimize_resume, 
     audit_resume,
@@ -175,7 +176,7 @@ def process_resume(master_file, jd_file, focus_section, user_thoughts):
     # [Step 1] Extraction & Pre-check
     company_name = extract_company_name(jd_content)
     jd_signals = extract_jd_signals(jd_content)
-    candidate_signals = extract_jd_signals(master_content)
+    candidate_signals = extract_resume_signals(master_content)
     
     # [Step 2] ATS Score Pre-check
     ats_result = match_ats(jd_signals, candidate_signals)
@@ -223,7 +224,7 @@ def update_pdf(md_content, md_file_path, jd_signals, master_content):
         f.write(md_content)
     
     # [Step 1] Re-extract signals from edited markdown
-    new_candidate_signals = extract_jd_signals(md_content)
+    new_candidate_signals = extract_resume_signals(md_content)
     
     # [Step 2] Re-run ATS Match
     ats_result = match_ats(jd_signals, new_candidate_signals)

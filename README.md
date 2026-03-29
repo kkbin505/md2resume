@@ -4,16 +4,35 @@ A professional, high-impact tool for mechanical and technical engineers to strat
 
 ## ✨ Key Features
 
+- **🤖 Claude API Backend (Anthropic)**:
+  - Fully migrated from OpenAI to **Anthropic Claude** — supports `claude-haiku-4-5` for fast extraction and `claude-sonnet-4-6` for high-quality rewrite and audit.
+  - **Intelligent Multi-Model Routing**: Each task type (extraction, rewrite, ATS, audit) is automatically dispatched to the most cost-effective model via `pick_model()`.
+  - **Automatic Fallback**: If the primary model is unavailable, the system transparently retries with a stable fallback version (e.g., `claude-3-5-haiku-20241022`).
+
+- **🧠 Keyword Ontology Engine (Anti-Hallucination)**:
+  - Powered by `Keyword.json` — a structured ontology of engineering synonyms and canonical skill terms.
+  - `KeywordRegularizer` maps variant phrasings (e.g., `vibration analysis` → `NVH`) to their canonical form, enabling accurate cross-matching between resume and JD without introducing fabricated content.
+  - Only **authorized synonym substitutions** (verified via the ontology) are passed to the rewrite engine — all other missing skills are flagged as `[HINT]` and never auto-injected.
+
 - **🎯 Multi-Engine Architecture**:
-  - **Extraction Engine (GPT-4o-mini)**: Performs cross-analysis of your Master Resume and the JD.
-  - **ATS Matching Engine (Deterministic Rules)**: Provides a transparent, weighted score (0-100) based on critical skills and tools.
-  - **Optimization Engine**: Recommends missing keywords and "strategic synonyms" (e.g., mapping vibration analysis to UAV stability).
-  - **Audit Engine (LLM-based)**: A final pass to detect hallucinations, factual inconsistencies, or readability issues.
+  - **Extraction Engine** (Haiku): Cross-analyzes Master Resume and JD to produce structured hiring signals (`role_title`, `seniority`, `must_have_keywords`, `tools`, etc.).
+  - **ATS Matching Engine** (Deterministic Rules): Provides a transparent, weighted score (0–100) based on ontology-normalized keyword matching. Includes a pre-check warning if score < 40%.
+  - **Optimization Engine**: Builds `authorized_synonyms` (safe to use) and `rewrite_suggestions` (hints only) for the rewrite step.
+  - **Rewrite Engine** (Sonnet): Performs keyword emphasis and minor ATS optimization under strict anti-hallucination constraints.
+  - **Audit Engine** (Sonnet): Final pass to detect hallucinations, factual inconsistencies, tonal drift, and formatting issues.
+
+- **🛡️ Robust JSON Parsing**:
+  - `extract_json_from_text()` handles LLM responses wrapped in markdown code fences (` ```json ... ``` `), with multi-strategy fallback (direct parse → regex extraction → error report).
+
 - **🖥️ Premium GUI (Gradio)**:
-  - **Real-time Preview**: Markdown-to-HTML rendering that mirrors the final PDF's layout.
-  - **Live Scoring**: See your ATS score update instantly as you edit.
-  - **Audit Feedback**: View suggestions and warnings from the AI Audit layer before you export.
-- **📄 Professional PDF Engine**: Generates a compact, high-density A4 resume with **QR Code integration** for portfolios or LinkedIn.
+  - **Side-by-Side Layout**: Job Description and resume displayed in parallel for easy comparison.
+  - **Real-time ATS Scoring**: Score updates instantly as resume text changes.
+  - **Keyword Highlighting**: JD must-have keywords are highlighted in the rendered preview.
+  - **Audit Feedback Panel**: View suggestions and warnings from the AI Audit layer before exporting.
+  - **Dark Theme & Text Wrapping**: Comfortable, professional editing environment.
+
+- **📄 Professional PDF Engine**: Generates a compact, high-density A4 resume with **QR Code integration** for portfolios or LinkedIn. Uses custom CSS with `Inter` and `JetBrains Mono` for a sharp typographic layout.
+
 - **🔒 Privacy by Design**: All personal resumes and tailored outputs are kept in `input/` and `output/` folders, which are strictly ignored by git to prevent accidental exposure of PII.
 
 ## 🛠️ Installation
@@ -33,15 +52,14 @@ A professional, high-impact tool for mechanical and technical engineers to strat
 3. Set up environment variables:
    Create a `.env` file in the root directory:
    ```env
-   OPENAI_API_KEY=your_api_key_here
-   OPENAI_BASE_URL=https://api.openai.com/v1  # Optional
-   MODEL_NAME=gpt-4o                        # Recommended for rewrite
+   ANTHROPIC_API_KEY=your_anthropic_api_key_here
    ```
+   > **Note**: The system no longer uses OpenAI. Set `ANTHROPIC_API_KEY` instead of `OPENAI_API_KEY`.
 
 ## 🚀 Usage
 
 ### 🎨 GUI Mode (Highly Recommended)
-Experience the full workflow including real-time editing and audit reports:
+Experience the full workflow including real-time editing, ATS scoring, and audit reports:
 ```bash
 python md2resume_gui.py
 ```
@@ -69,10 +87,31 @@ python md2resume_gui.py
 - `output/`: Generated tailored markdown and final PDFs (Ignored by git).
 - `input/master_resume.md`: Your comprehensive engineering background.
 - `input/config.json`: Store your QR code URL and candidate profile.
+- `Keyword.json`: Engineering skills ontology for semantic ATS matching.
+- `keyword_regularizer.py`: Standalone module for keyword normalization and synonym mapping.
+
+## 🏗️ Architecture Overview
+
+```
+JD Input
+   │
+   ▼
+[Extraction Engine]  ──→  JD Signals (JSON)
+                                │
+                     [ATS Matching Engine]  ──→  Score (0-100)
+                                │
+                     [Optimization Engine] ──→  Authorized Synonyms + Hints
+                                │
+                     [Rewrite Engine]      ──→  Tailored Resume (MD)
+                                │
+                     [Audit Engine]        ──→  Hallucination Report
+                                │
+                     [PDF Engine]          ──→  A4 PDF with QR Code
+```
 
 ## 🛡️ Privacy & Security
 - **No PII Leaks**: Any files in `input/` that are not `.example` are ignored. Always use the `.example` templates for non-sensitive documentation.
 - **No API Keys in Code**: The system uses `.env` for key management.
 
 ## ⚖️ License
-MIT License
+MIT License
