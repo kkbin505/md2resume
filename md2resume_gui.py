@@ -36,8 +36,8 @@ def render_jd_html(jd_content, jd_signals=None):
         <style>
             .jd-display-container {{
                 background-color: #1a1a1b;
-                padding: 25px;
-                border-radius: 12px;
+                padding: 15px;
+                border-radius: 8px;
                 font-family: 'Inter', sans-serif;
                 color: #ececec !important;
                 line-height: 1.7;
@@ -88,7 +88,7 @@ def render_preview(md_content):
     
     # Simulate the PDF layout in the preview with a forced black text color for all elements
     header_html = f"""
-    <div class="resume-preview-container" style="background-color: white; color: #000 !important; padding: 40px; border-radius: 8px; font-family: 'Inter', sans-serif; min-height: 800px; line-height: 1.4; border: 1px solid #ddd; max-height: 700px; overflow-y: auto;">
+    <div class="resume-preview-container" style="background-color: white; color: #000 !important; padding: 25px; border-radius: 8px; font-family: 'Inter', sans-serif; min-height: 800px; line-height: 1.4; border: 1px solid #ddd; max-height: 700px; overflow-y: auto;">
         <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
         <style>
             .resume-preview-container h1, 
@@ -265,19 +265,21 @@ body {
 }
 .gradio-container {
     font-family: 'Inter', -apple-system, sans-serif !important;
-    max-width: 100% !important;
+    max-width: none !important;
     width: 100% !important;
-    margin-left: 0 !important;
-    margin-right: 0 !important;
-    padding-left: 10px !important;
-    padding-right: 10px !important;
+    margin: 0 !important;
+    padding: 0 4px !important;
+}
+.gradio-container > .main, .gradio-container > .wrap, .gradio-container > .container {
+    max-width: 100% !important;
+    padding: 0 !important;
 }
 #title-container {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 15px;
-    padding: 15px 25px;
+    margin-bottom: 10px;
+    padding: 10px 15px;
     background: #161b22;
     border-radius: 12px;
     border: 1px solid #30363d;
