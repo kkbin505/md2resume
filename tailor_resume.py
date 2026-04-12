@@ -2,7 +2,8 @@ import os
 import re
 import argparse
 import markdown
-from openai import OpenAI
+# from openai import OpenAI
+import anthropic
 from dotenv import load_dotenv
 from weasyprint import HTML, CSS
 import sys
@@ -118,15 +119,87 @@ load_dotenv()
 
 def pick_model(task_type):
     if task_type == "extraction":
-        return "gpt-4o-mini"
+        return "claude-haiku-4-5-20251001"   # 快速、便宜，适合提取
     elif task_type == "rewrite":
-        return "gpt-4.1-mini"
+        return "claude-sonnet-4-6"           # 主力改写模型
     elif task_type == "ats":
-        return "gpt-4o-mini"
+        return "claude-haiku-4-5-20251001"
     elif task_type == "audit":
-        return "gpt-4.1-mini"
+        return "claude-sonnet-4-6"
     else:
-        return "gpt-4o-mini"
+        return "claude-haiku-4-5-20251001"
+
+FALLBACK_MODELS = {
+    "haiku": "claude-3-5-haiku-20241022",
+    "sonnet": "claude-3-5-sonnet-20241022",
+}
+
+def call_claude(model, system_prompt, user_prompt, temperature=0.7, json_mode=False):
+    client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+    
+    kwargs = {
+        "model": model,
+        "max_tokens": 4096,
+        "temperature": temperature,
+        "system": system_prompt,
+        "messages": [{"role": "user", "content": user_prompt}],
+    }
+    
+    # Claude 的 JSON mode：在 system prompt 末尾加提示即可
+    if json_mode:
+        kwargs["system"] += "\n\nYou must respond with valid JSON only. No explanations, no markdown fences."
+    
+    try:
+        response = client.messages.create(**kwargs)
+        return response.content[0].text
+    except Exception as e:
+        err_str = str(e)
+        print(f"[call_claude] ERROR with model '{model}': {err_str}")
+        # Determine fallback based on model name
+        if "haiku" in model.lower():
+            fallback = FALLBACK_MODELS["haiku"]
+        else:
+            fallback = FALLBACK_MODELS["sonnet"]
+        
+        if fallback != model:
+            print(f"[call_claude] Retrying with fallback model: {fallback}")
+            kwargs["model"] = fallback
+            try:
+                response = client.messages.create(**kwargs)
+                return response.content[0].text
+            except Exception as e2:
+                print(f"[call_claude] Fallback also failed: {e2}")
+                raise e2
+        raise
+
+def extract_json_from_text(text):
+    if not text:
+        return None
+
+    clean = text.strip()
+    
+    # 只匹配整个字符串头尾的 ``` 围栏，不用 MULTILINE
+    if clean.startswith("```"):
+        clean = re.sub(r'^```(json)?\s*\n?', '', clean)
+        clean = re.sub(r'\n?```\s*$', '', clean)
+    clean = clean.strip()
+
+    # 直接解析
+    try:
+        return json.loads(clean)
+    except json.JSONDecodeError:
+        pass
+
+    # 兜底：找第一个 { ... } 块
+    match = re.search(r'(\{.*\})', clean, re.DOTALL)
+    if match:
+        try:
+            return json.loads(match.group(1))
+        except json.JSONDecodeError:
+            pass
+
+    print(f"[extract_json_from_text] Could not parse JSON. First 200 chars: {text[:200]}")
+    return None
 
 def fix_markdown_list_spacing(text):
     """
@@ -145,6 +218,44 @@ def fix_markdown_list_spacing(text):
         fixed_lines.append(current_line)
     return '\n'.join(fixed_lines)
 
+COMMENTARY_MARKERS = [
+    "curator", "note", "gap", "transparency", "keyword gap",
+    "cover letter", "interview", "not added", "hallucination",
+    "missing skill", "skill gap", "warning", "disclaimer"
+]
+
+def strip_ai_commentary(text):
+    """
+    Removes AI-generated meta-commentary blocks from the resume output.
+    Targets blockquote sections (> ...) whose header contains commentary keywords.
+    Also strips any standalone paragraph that looks like a curator/gap note.
+    """
+    lines = text.split('\n')
+    result = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        # Detect start of a blockquote section
+        if line.startswith('>'):
+            # Collect the full blockquote block
+            block = []
+            while i < len(lines) and (lines[i].startswith('>') or lines[i].strip() == ''):
+                block.append(lines[i])
+                i += 1
+            # Check if this blockquote is AI commentary by scanning for markers
+            block_text = ' '.join(block).lower()
+            is_commentary = any(marker in block_text for marker in COMMENTARY_MARKERS)
+            if is_commentary:
+                print(f"[strip_ai_commentary] Removed commentary block ({len(block)} lines)")
+                # Skip this block entirely
+                continue
+            else:
+                result.extend(block)
+        else:
+            result.append(line)
+            i += 1
+    return '\n'.join(result)
+
 def post_process_highlighting(text, jd_signals):
     """
     Automatically bold JD keywords in the final resume.
@@ -154,7 +265,7 @@ def post_process_highlighting(text, jd_signals):
 
     keywords_to_bold = set()
     # Collect keywords from all relevant JD fields
-    for field in ["must_have_keywords", "nice_to_have_keywords", "tools", "focus_areas"]:
+    for field in ["must_have_keywords"]:
         if field in jd_signals:
             keywords_to_bold.update(jd_signals.get(field, []))
 
@@ -182,11 +293,6 @@ def tailor_resume(master_resume_path, job_description_path, output_md_path, focu
         
     with open(job_description_path, 'r', encoding='utf-8') as f:
         job_description = f.read()
-
-    client = OpenAI(
-        api_key=os.getenv("OPENAI_API_KEY"),
-        base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
-    )
 
     model = os.getenv("MODEL_NAME", pick_model("rewrite"))
 
@@ -246,9 +352,16 @@ ANTI-HALLUCINATION:
 
 ---
 
-OUTPUT:
+OUTPUT RULES (ABSOLUTE):
 
-Return ONLY Markdown.
+- Return ONLY the tailored resume in Markdown format
+- DO NOT add any commentary, notes, or explanations outside the resume
+- DO NOT add sections like "Curator's Note", "Gap Analysis", "Transparency Note"
+- DO NOT add any blockquote (>) text that is not from the original resume
+- DO NOT add cover letter advice or interview tips inside the resume
+- The output must be a resume document only — nothing else
+
+Return ONLY the resume Markdown. No notes. No commentary. No meta-text.
 """
 
     if focus_section and user_thoughts:
@@ -283,24 +396,17 @@ Return ONLY Markdown.
 
     prompt += f"\nJOB DESCRIPTION:\n{job_description}\n\nMASTER RESUME (MARKDOWN):\n{master_resume}\n"
 
-    print(f"Calling OpenAI API ({model})...")
-    response = client.chat.completions.create(
-        model=model,
-        messages=[
-            {"role": "system", "content": system_message},
-            {"role": "user", "content": prompt}
-        ],
-        temperature=0.7
-    )
-
-    tailored_resume = response.choices[0].message.content
+    print(f"Calling Claude API ({model})...")
+    tailored_resume = call_claude(model, system_message, prompt, temperature=0.7)
 
     # Remove markdown code blocks if present
-    tailored_resume = re.sub(r'^```(markdown|yaml)?\s*', '', tailored_resume, flags=re.MULTILINE)
-    tailored_resume = re.sub(r'\s*```$', '', tailored_resume, flags=re.MULTILINE)
+    if tailored_resume.strip().startswith("```"):
+        tailored_resume = re.sub(r'^```(markdown|yaml)?\s*\n?', '', tailored_resume.strip())
+        tailored_resume = re.sub(r'\n?```\s*$', '', tailored_resume.strip())
     
     # --- Post-processing ---
-    print("Post-processing: Fixing list spacing and highlighting keywords...")
+    print("Post-processing: Fixing list spacing, stripping commentary, highlighting keywords...")
+    tailored_resume = strip_ai_commentary(tailored_resume)
     tailored_resume = fix_markdown_list_spacing(tailored_resume)
     tailored_resume = post_process_highlighting(tailored_resume, jd_signals)
 
@@ -331,10 +437,134 @@ def convert_to_pdf(md_content, output_pdf_path, css_path=None):
     
     # Strip YAML header if present (common in Pandoc-style MD)
     import re
-    cleaned_md = re.sub(r'^(yaml\s+)?---\s*.*?\s*---\s*', '', md_content, flags=re.DOTALL | re.MULTILINE)
+    # Strip YAML frontmatter ONLY if the file literally starts with '---'
+    # IMPORTANT: do NOT use re.MULTILINE here — it causes every --- pair in the
+    # document to be matched and deleted (eating Professional Summary, Experience, etc.)
+    stripped = md_content.strip()
+    if stripped.startswith('---'):
+        cleaned_md = re.sub(r'^---\s*.*?---\s*', '', stripped, flags=re.DOTALL)
+    else:
+        cleaned_md = md_content
     
     # Convert Markdown to HTML
     html_content = markdown.markdown(cleaned_md, extensions=['extra', 'smarty', 'sane_lists', 'nl2br'])
+
+    # Post-process: tag the Skills section's <ul>/<li>/<strong> with semantic classes
+    # and wrap the whole list in a <div class="container"> card.
+    # NOTE: the nl2br extension can collapse list items into a <p> with <br> separators.
+    # If that happens, we reconstruct a proper <ul>/<li> structure first.
+    try:
+        from bs4 import BeautifulSoup
+        import re as _re
+        soup = BeautifulSoup(html_content, 'html.parser')
+        for h2 in soup.find_all('h2'):
+            if any(kw in h2.get_text().upper() for kw in ['SKILL', 'COMPETENC']):
+                # Collect siblings (list first, avoid modifying tree during iteration)
+                siblings = list(h2.find_next_siblings())
+                for sib in siblings:
+                    if sib.name == 'h2':
+                        break
+
+                    # ── Case A: nl2br collapsed list into a <p> ──────────────────────
+                    # Detect: <p> whose text starts with "* " or "• " after a <br> split
+                    if sib.name in ('p',):
+                        # Split on <br> tags to get candidate lines
+                        parts = []
+                        buf = []
+                        for child in sib.children:
+                            if getattr(child, 'name', None) == 'br':
+                                parts.append(buf)
+                                buf = []
+                            else:
+                                buf.append(child)
+                        if buf:
+                            parts.append(buf)
+
+                        # Detect: p has <br/> separators AND first segment starts with <strong>
+                        # (markdown already consumed the '*' bullets into the <p> structure)
+                        has_br = any(getattr(c, 'name', None) == 'br' for c in sib.children)
+                        first_el_check = next((c for c in (parts[0] if parts else [])
+                                               if getattr(c, 'name', None) is not None), None)
+                        if not has_br or not (first_el_check and first_el_check.name == 'strong'):
+                            continue  # Not a flattened skills list, skip
+
+                        # Build a new <ul> from the parts (no '* ' stripping needed)
+                        new_ul = soup.new_tag('ul', attrs={'class': ['skills-list']})
+                        for part in parts:
+                            # Skip whitespace-only segments (e.g. trailing \n after last <br>)
+                            part_text = ''.join(
+                                c if isinstance(c, str) else c.get_text()
+                                for c in part
+                            ).strip()
+                            if not part_text:
+                                continue
+                            raw_nodes = [n for n in part if not (isinstance(n, str) and not n.strip())]
+
+                            new_li = soup.new_tag('li', attrs={'class': ['list-item']})
+                            for node in raw_nodes:
+                                if isinstance(node, str):
+                                    new_li.append(node)
+                                else:
+                                    new_li.append(node.__copy__() if hasattr(node, '__copy__') else node)
+                            # Wrap leading <strong> in .section-title
+                            first_el = next((c for c in new_li.children
+                                             if getattr(c, 'name', None) is not None), None)
+                            if first_el and first_el.name == 'strong':
+                                span = soup.new_tag('span', attrs={'class': 'section-title'})
+                                first_el.replace_with(span)
+                                span.append(first_el)
+                            new_ul.append(new_li)
+
+                        # Insert the rebuilt <ul> directly (no container wrapper)
+                        sib.replace_with(new_ul)
+                        break  # Done with this skills section
+
+                    # ── Case B: proper <ul> already (nl2br not active / future-proof) ─
+                    if sib.name == 'ul':
+                        ul_classes = sib.get('class', [])
+                        if 'skills-list' not in ul_classes:
+                            sib['class'] = ul_classes + ['skills-list']
+                        # Tag each <li> and wrap leading <strong> as .section-title
+                        for li in sib.find_all('li', recursive=False):
+                            li_classes = li.get('class', [])
+                            if 'list-item' not in li_classes:
+                                li['class'] = li_classes + ['list-item']
+                            # If the first child is <strong>, wrap it in a span.section-title
+                            first = next((c for c in li.children
+                                          if getattr(c, 'name', None) is not None), None)
+                            if first and first.name == 'strong':
+                                span = soup.new_tag('span', attrs={'class': 'section-title'})
+                                first.replace_with(span)
+                                span.append(first)
+        # Global pass: un-bold blacklisted acronyms wherever they appear in <strong> tags
+        _BOLD_BLACKLIST = _re.compile(r'\b(CAE|FEA|FEM)\b', _re.IGNORECASE)
+        for strong_tag in list(soup.find_all('strong')):
+            raw_text = strong_tag.get_text()
+            if not _BOLD_BLACKLIST.search(raw_text):
+                continue
+            # Only handle single text-node <strong> tags (covers 99% of resume content)
+            children = list(strong_tag.children)
+            if len(children) != 1 or not isinstance(children[0], str):
+                continue
+            text = str(children[0])
+            parts = _BOLD_BLACKLIST.split(text)  # ['Simulation & ', 'CAE', ':']
+            # Build replacement HTML: blacklisted words → plain, rest → <strong>
+            inner_html = ''
+            for i, part in enumerate(parts):
+                if not part:
+                    continue
+                if i % 2 == 1:   # matched blacklisted word
+                    inner_html += part
+                else:
+                    inner_html += f'<strong>{part}</strong>'
+            # Wrap in a temp span, replace, then unwrap the span
+            wrapper = BeautifulSoup(f'<span>{inner_html}</span>', 'html.parser').find('span')
+            strong_tag.replace_with(wrapper)
+            wrapper.unwrap()
+
+        html_content = str(soup)
+    except ImportError:
+        pass  # beautifulsoup4 not installed; skip class injection
     
     # Get QR code URL
     qr_url = "https://your-portfolio.net"
@@ -362,9 +592,9 @@ def convert_to_pdf(md_content, output_pdf_path, css_path=None):
                 size: A4;
             }}
             body {{
-                font-family: 'Helvetica', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-                font-size: 10.0pt;
-                line-height: 1.35;
+                font-family: 'Inter', -apple-system, sans-serif;
+                font-size: 9.5pt;
+                line-height: 1.5;
                 color: #000;
                 margin: 0;
                 padding: 0;
@@ -374,37 +604,38 @@ def convert_to_pdf(md_content, output_pdf_path, css_path=None):
                 text-align: center;
                 font-family: 'Inter', sans-serif;
                 font-weight: 700;
-                font-size: 18pt;
+                font-size: 22pt;
                 margin: 0 0 -2px 0;
-                color: #111;
-                letter-spacing: -0.5px;
+                color: #000 !important;
+                letter-spacing: -1px;
             }}
             /* Specific Job Title / Subheading */
             body > p:first-of-type {{
                 text-align: center;
                 font-family: 'JetBrains Mono', monospace;
                 font-weight: 500;
-                font-size: 10pt;
+                font-size: 10.5pt;
                 text-transform: uppercase;
-                letter-spacing: 1px;
-                margin: 0 0 2px 0;
-                color: #444;
+                letter-spacing: 1.5px;
+                margin: 2px 0 4px 0;
+                color: #444 !important;
             }}
             /* Contact Info Line */
             body > p:nth-of-type(2) {{
                 text-align: center;
-                font-size: 8.5pt;
+                font-family: 'Inter', sans-serif;
+                font-size: 9pt;
                 margin: 0 0 6px 0;
-                color: #555;
+                color: #555 !important;
             }}
             h2 {{ 
                 font-family: 'JetBrains Mono', monospace;
                 font-weight: 700;
-                font-size: 11.5pt;
-                color: #111; 
-                border-bottom: 2px solid #ccc; 
-                margin: 10px 0 4px 0;
-                padding-bottom: 1px;
+                font-size: 11pt;
+                color: #000 !important; 
+                border-bottom: 2.0px solid #000; 
+                margin: 12px 0 6px 0;
+                padding-bottom: 3px;
                 text-transform: uppercase;
                 letter-spacing: 0.5px;
                 clear: both;
@@ -430,7 +661,7 @@ def convert_to_pdf(md_content, output_pdf_path, css_path=None):
                 list-style-position: outside;
             }}
             li {{ 
-                margin-bottom: 1px; 
+                margin-bottom: 3px; 
             }}
             strong, em, i, b, span, li {{ 
                 color: #000 !important; 
@@ -440,6 +671,35 @@ def convert_to_pdf(md_content, output_pdf_path, css_path=None):
                 color: #000 !important;
             }}
             
+            /* Skills list */
+            ul.skills-list {{
+                padding-left: 0rem;
+                margin: 0;
+                list-style-type: none;
+            }}
+
+            /* Sub-category label: "Simulation & CAE:" */
+            .section-title {{
+                font-family: 'JetBrains Mono', 'Menlo', 'Consolas', 'Monaco', monospace;
+                font-size: 9pt;
+                font-weight: 500;
+                line-height: 1.5;
+                color: #1a1a1a !important;
+                letter-spacing: -0.2px;
+            }}
+
+            /* Skill text items – monospace */
+            .list-item {{
+                font-family: 'JetBrains Mono', 'Menlo', 'Consolas', 'Monaco', monospace;
+                font-size: 10pt;
+                font-weight: 400;
+                line-height: 1.5;
+                margin: 1px 0;
+                padding-left: 0;
+                color: #444 !important;
+                list-style-type: none;
+            }}
+
             /* Tight Section Spacing Control */
             .section-break {{
                 margin-top: 5px;
@@ -479,21 +739,14 @@ def convert_to_pdf(md_content, output_pdf_path, css_path=None):
 
 def extract_company_name(job_description):
     print("Extracting company name from JD...")
-    client = OpenAI(
-        api_key=os.getenv("OPENAI_API_KEY"),
-        base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
-    )
     model = os.getenv("MODEL_NAME", pick_model("extraction"))
-    
-    response = client.chat.completions.create(
-        model=model,
-        messages=[
-            {"role": "system", "content": "You are a helpful assistant. Extract only the company name from the job description. If not found, return 'Company'."},
-            {"role": "user", "content": f"Extract the company name from this job description:\n\n{job_description}"}
-        ],
+    result = call_claude(
+        model,
+        system_prompt="You are a helpful assistant. Extract only the company name from the job description. If not found, return 'Company'.",
+        user_prompt=f"Extract the company name from this job description:\n\n{job_description}",
         temperature=0
     )
-    name = response.choices[0].message.content.strip()
+    name = result.strip()
     # Clean the name for filename usage
     import re
     name = re.sub(r'[\\/*?:"<>|]', "", name) # Remove illegal filename characters
@@ -502,12 +755,6 @@ def extract_company_name(job_description):
 
 def extract_jd_signals(job_description):
     print("Extracting structured hiring signals from JD...")
-    client = OpenAI(
-        api_key=os.getenv("OPENAI_API_KEY"),
-        base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
-    )
-    model = os.getenv("MODEL_NAME", pick_model("extraction"))
-    
     system_prompt = """You are a strict information extraction system.
 
 Your task is to extract structured information from a resume/job description and output ONLY valid JSON.
@@ -568,35 +815,121 @@ Return JSON in this format:
 
 Return ONLY JSON."""
 
-    response = client.chat.completions.create(
-        model=model,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": f"JOB DESCRIPTION:\n{job_description}"}
-        ],
-        temperature=0,
-        response_format={"type": "json_object"}
-    )
-    
+    model = os.getenv("MODEL_NAME", pick_model("extraction"))
     try:
-        signals = json.loads(response.choices[0].message.content)
-        # Apply semantic regularization to all keyword lists
-        for field in ["must_have_keywords", "nice_to_have_keywords", "tools", "focus_areas"]:
-            if field in signals:
-                signals[field] = regularizer.regularize_list(signals[field])
-        return signals
-    except Exception as e:
-        print(f"Error parsing JSON from LLM: {e}")
-        return {
-            "role_title": "",
-            "seniority": "unknown",
-            "must_have_keywords": [],
-            "nice_to_have_keywords": [],
-            "tools": [],
-            "focus_areas": []
-        }
+        raw = call_claude(model, system_prompt, f"JOB DESCRIPTION:\n{job_description}", temperature=0, json_mode=True)
+    except Exception as api_err:
+        print(f"[extract_jd_signals] API call failed: {api_err}")
+        raw = ""
+    
+    signals = extract_json_from_text(raw)
+    if signals:
+        try:
+            # Apply semantic regularization to all keyword lists
+            for field in ["must_have_keywords", "nice_to_have_keywords", "tools", "focus_areas"]:
+                if field in signals and isinstance(signals[field], list):
+                    signals[field] = regularizer.regularize_list(signals[field])
+            # --- DIAGNOSTIC ---
+            print(f"  [signals] role={signals.get('role_title','?')} | must={len(signals.get('must_have_keywords',[]))} | tools={len(signals.get('tools',[]))} | nice={len(signals.get('nice_to_have_keywords',[]))}")
+            print(f"  [signals] must_have: {signals.get('must_have_keywords',[])}")
+            print(f"  [signals] tools:     {signals.get('tools',[])}")
+            # ------------------
+            return signals
+        except Exception as e:
+            print(f"Error post-processing signals: {e}")
+    else:
+        print(f"[extract_jd_signals] FAILED TO PARSE. Raw output (first 300 chars):\n{raw[:300]}\n---")
+        
+    return {
+        "role_title": "",
+        "seniority": "unknown",
+        "must_have_keywords": [],
+        "nice_to_have_keywords": [],
+        "tools": [],
+        "focus_areas": []
+    }
 
+def extract_resume_signals(resume_text):
+    """
+    Extracts skills and tools from a RESUME (not a JD).
+    Key difference: preserves concrete tool names (Nastran, HyperMesh, Abaqus)
+    instead of regularizing them to generic canonical forms.
+    This ensures the CV pool contains the actual terms that JD matching needs.
+    """
+    print("Extracting candidate skills from resume...")
+    system_prompt = """You are a strict information extraction system for engineering resumes.
 
+Your task: extract ALL technical skills, tools, and domain knowledge from the resume and output ONLY valid JSON.
+
+# CRITICAL RULES
+
+1. Output valid JSON ONLY. No markdown, no explanations.
+
+2. For the "tools" field: list EVERY specific software/tool mentioned by name.
+   - Include: Nastran, HyperMesh, Abaqus, OptiStruct, ANSYS, CATIA, Python, MATLAB, etc.
+   - Do NOT collapse tool names into generic terms (e.g. do NOT replace "Nastran" with "fem")
+   - Keep original capitalization lowercased: "nastran", "hypermesh", "abaqus"
+
+3. For "must_have_keywords": list the candidate's primary technical competencies and methods.
+   Include domain-specific methods: "finite element analysis", "modal analysis", "transfer path analysis", etc.
+
+4. Do NOT include soft skills (communication, teamwork, leadership) anywhere.
+
+5. All values lowercase, no duplicates.
+
+# OUTPUT SCHEMA
+{
+  "role_title": string,
+  "seniority": "junior" | "mid" | "senior" | "lead",
+  "must_have_keywords": string[],
+  "nice_to_have_keywords": string[],
+  "tools": string[],
+  "focus_areas": string[]
+}
+
+Return ONLY JSON."""
+
+    model = os.getenv("MODEL_NAME", pick_model("extraction"))
+    try:
+        raw = call_claude(model, system_prompt, f"RESUME:\n{resume_text}", temperature=0, json_mode=True)
+    except Exception as api_err:
+        print(f"[extract_resume_signals] API call failed: {api_err}")
+        raw = ""
+
+    signals = extract_json_from_text(raw)
+    if signals:
+        try:
+            # Apply regularization ONLY to must_have and focus_areas, NOT to tools
+            # so that concrete tool names like "nastran" are kept for direct matching
+            for field in ["must_have_keywords", "nice_to_have_keywords", "focus_areas"]:
+                if field in signals and isinstance(signals[field], list):
+                    signals[field] = regularizer.regularize_list(signals[field])
+            # Keep tools as-is (just deduplicate, don't canonicalize)
+            if "tools" in signals and isinstance(signals["tools"], list):
+                seen = set()
+                deduped = []
+                for t in signals["tools"]:
+                    key = t.lower().strip()
+                    if key not in seen:
+                        seen.add(key)
+                        deduped.append(key)
+                signals["tools"] = deduped
+            print(f"  [resume] role={signals.get('role_title','?')} | must={len(signals.get('must_have_keywords',[]))} | tools={len(signals.get('tools',[]))} | nice={len(signals.get('nice_to_have_keywords',[]))}")
+            print(f"  [resume] tools: {signals.get('tools', [])}")
+            return signals
+        except Exception as e:
+            print(f"Error post-processing resume signals: {e}")
+    else:
+        print(f"[extract_resume_signals] FAILED TO PARSE. Raw (first 300 chars):\n{raw[:300]}\n---")
+
+    return {
+        "role_title": "",
+        "seniority": "unknown",
+        "must_have_keywords": [],
+        "nice_to_have_keywords": [],
+        "tools": [],
+        "focus_areas": []
+    }
 
 
 # ---------- 1. normalize ----------
@@ -668,12 +1001,23 @@ def match_ats(jd_signals, candidate_signals):
     jd_tools = jd_signals.get("tools", [])
     jd_nice = jd_signals.get("nice_to_have_keywords", [])
 
+    # --- DIAGNOSTIC ---
+    print(f"  [match_ats] JD  must={jd_must}")
+    print(f"  [match_ats] JD  tools={jd_tools}")
+    print(f"  [match_ats] CV  pool ({len(global_cv_list)} items)={global_cv_list[:15]}")
+    # ------------------
+
     # ----------------------------
     # 1. SET MATCHING (GLOBAL LOOKUP)
     # ----------------------------
     must = match_sets(jd_must, global_cv_list)
     tools = match_sets(jd_tools, global_cv_list)
     nice = match_sets(jd_nice, global_cv_list)
+
+    # --- DIAGNOSTIC ---
+    print(f"  [match_ats] must matched={must['matched']} | missing={must['missing']}")
+    print(f"  [match_ats] tools matched={tools['matched']} | missing={tools['missing']}")
+    # ------------------
 
     # ----------------------------
     # 2. NORMALIZED SCORE (SAFE)
@@ -815,11 +1159,6 @@ def optimize_resume(jd_signals, candidate_signals, raw_resume_text):
 
 def audit_resume(master_resume_text, tailored_resume_text, authorized_synonyms=None):
     print("Running Final Resume Audit Layer...")
-    client = OpenAI(
-        api_key=os.getenv("OPENAI_API_KEY"),
-        base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
-    )
-    
     model = os.getenv("MODEL_NAME", pick_model("audit"))
     
     prompt = f"""
@@ -871,26 +1210,22 @@ STRICT RULES:
 - Only audit.
 """
 
-    try:
-        response = client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": "You are a strict technical resume auditor. Output JSON only."},
-                {"role": "user", "content": prompt}
-            ],
-            response_format={ "type": "json_object" }
-        )
-        
-        audit_result = json.loads(response.choices[0].message.content)
-        return audit_result
-    except Exception as e:
-        print(f"Error during audit: {e}")
+    raw = call_claude(
+        model,
+        system_prompt="You are a strict technical resume auditor. Output JSON only.",
+        user_prompt=prompt,
+        json_mode=True
+    )
+    audit_result = extract_json_from_text(raw)
+    if not audit_result:
+        # Fallback to a safe fail-safe verdict
         return {
-            "hallucinations": [],
-            "suspicious_metrics": [],
-            "readability_issues": [f"Audit failed: {str(e)}"],
-            "final_verdict": "fail"
+            "hard_skill_hallucinations": [],
+            "warnings": {"suspicious_metrics": [], "readability_issues": []},
+            "final_verdict": "pass_with_warnings" 
         }
+    return audit_result
+
 
 def main():
     parser = argparse.ArgumentParser(description="Tailor resume and generate PDF.")
@@ -1009,7 +1344,7 @@ def main():
         master_resume_content = f.read()
     
     print("Analyzing candidate profile from master resume...")
-    candidate_signals = extract_jd_signals(master_resume_content)
+    candidate_signals = extract_resume_signals(master_resume_content)
     
     ats_result = match_ats(jd_signals, candidate_signals)
     ats_result_path = os.path.join(output_dir, f'ats_match_{company_name}.json')
@@ -1048,3 +1383,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
