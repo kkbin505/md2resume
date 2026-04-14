@@ -445,9 +445,94 @@ def convert_to_pdf(md_content, output_pdf_path, css_path=None):
         cleaned_md = re.sub(r'^---\s*.*?---\s*', '', stripped, flags=re.DOTALL)
     else:
         cleaned_md = md_content
+    # Ensure markdown bullets are separated from preceding paragraphs.
+    # This is required in direct-conversion mode where list-fix pre-processing
+    # is otherwise skipped, causing '*' to render as literal text.
+    cleaned_md = fix_markdown_list_spacing(cleaned_md)
     
+
     # Convert Markdown to HTML
-    html_content = markdown.markdown(cleaned_md, extensions=['extra', 'smarty', 'sane_lists', 'nl2br'])
+    html_content = markdown.markdown(cleaned_md, extensions=['extra', 'smarty', 'nl2br'])
+
+    # --- Patch: Convert inline star-bullet paragraphs into real <ul><li> lists ---
+    try:
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(html_content, 'html.parser')
+        body = soup.body if soup.body else soup
+        rebuilt = []
+
+        for el in body.contents:
+            if getattr(el, 'name', None) != 'p':
+                rebuilt.append(el)
+                continue
+
+            # Split a <p> into logical lines by <br>, preserving inline HTML.
+            parts = []
+            buf = []
+            for child in el.children:
+                if getattr(child, 'name', None) == 'br':
+                    parts.append(buf)
+                    buf = []
+                else:
+                    buf.append(child)
+            if buf:
+                parts.append(buf)
+
+            if not parts:
+                rebuilt.append(el)
+                continue
+
+            def _part_html(nodes):
+                return ''.join(str(n) for n in nodes).strip()
+
+            part_htmls = [_part_html(p) for p in parts if _part_html(p)]
+            if not part_htmls:
+                rebuilt.append(el)
+                continue
+
+            has_bullet = any(re.match(r'^\s*[\*\-]\s+', h) for h in part_htmls)
+            if not has_bullet:
+                rebuilt.append(el)
+                continue
+
+            pending_p = []
+            pending_ul_items = []
+
+            def _flush_p():
+                nonlocal pending_p
+                if not pending_p:
+                    return
+                p_html = '<br/>'.join(pending_p)
+                new_p = BeautifulSoup(f'<p>{p_html}</p>', 'html.parser').find('p')
+                rebuilt.append(new_p)
+                pending_p = []
+
+            def _flush_ul():
+                nonlocal pending_ul_items
+                if not pending_ul_items:
+                    return
+                ul_html = ''.join(f'<li>{item}</li>' for item in pending_ul_items)
+                new_ul = BeautifulSoup(f'<ul>{ul_html}</ul>', 'html.parser').find('ul')
+                rebuilt.append(new_ul)
+                pending_ul_items = []
+
+            for h in part_htmls:
+                if re.match(r'^\s*[\*\-]\s+', h):
+                    _flush_p()
+                    pending_ul_items.append(re.sub(r'^\s*[\*\-]\s+', '', h, count=1))
+                else:
+                    _flush_ul()
+                    pending_p.append(h)
+
+            _flush_p()
+            _flush_ul()
+
+        body.clear()
+        for node in rebuilt:
+            body.append(node)
+        html_content = str(soup)
+    except Exception:
+        pass
 
     # Post-process: tag the Skills section's <ul>/<li>/<strong> with semantic classes
     # and wrap the whole list in a <div class="container"> card.
