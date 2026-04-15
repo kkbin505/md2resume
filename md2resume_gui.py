@@ -15,60 +15,62 @@ from tailor_resume import (
 )
 
 import markdown
+from job_finder import save_jobs_to_json, fetch_all_jobs, pre_filter_jobs, rank_jobs_with_gpt
 
 import json
 
+# 加载用户配置文件
+config_path = os.path.join('input', 'config.json')
+with open(config_path, 'r', encoding='utf-8') as f:
+    profile = json.load(f)
+
+# Load and format the content from master_resume_GM.md
+resume_path = os.path.join('input', 'master_resume_GM.md')
+if os.path.exists(resume_path):
+    with open(resume_path, 'r', encoding='utf-8') as f:
+        formatted_content = f.read()
+else:
+    formatted_content = "Resume content not found."
+
 def render_jd_html(jd_content, jd_signals=None):
     if not jd_content:
-        return ""
-    
-    # If we have signals, bold the keywords in the JD
-    if jd_signals:
-        highlighted = post_process_highlighting(jd_content, jd_signals)
-    else:
-        highlighted = jd_content
-        
-    # Convert markdown to HTML
-    html = markdown.markdown(highlighted, extensions=['extra', 'smarty', 'sane_lists', 'nl2br'])
-    
-    return f"""
-    <div class="jd-display-container">
-        <style>
-            .jd-display-container {{
-                background-color: #1a1a1b;
-                padding: 15px;
-                border-radius: 8px;
-                font-family: 'Inter', sans-serif;
-                color: #ececec !important;
-                line-height: 1.7;
-                height: 700px;
-                overflow-y: auto;
-                border: 1px solid #30363d;
-            }}
-            .jd-display-container p, .jd-display-container li, .jd-display-container span {{
-                color: #ececec !important;
-            }}
-            .jd-display-container h1, .jd-display-container h2, .jd-display-container h3 {{
-                color: #58a6ff !important;
-                margin-top: 1.5em;
-                margin-bottom: 0.5em;
-                font-weight: 700;
-            }}
-            .jd-display-container strong {{
-                color: #ffa657 !important;
-                background-color: rgba(255, 166, 87, 0.15);
-                padding: 2px 4px;
-                border-radius: 4px;
-                font-weight: 700;
-                border-bottom: 1px solid rgba(255, 166, 87, 0.3);
-            }}
-            .jd-display-container ul, .jd-display-container ol {{
-                padding-left: 1.5em;
-            }}
-        </style>
-        {html}
-    </div>
-    """
+        return "<p>No job description provided.</p>"
+    # Fetch all jobs based on the user's profile
+    jobs = fetch_all_jobs(profile)
+
+    # Include detailed job descriptions and scores
+    job_list = []
+    for job in jobs:
+        job_list.append({
+            "title": job.get("title", "Unknown Title"),
+            "company": job.get("company", "Unknown Company"),
+            "location": job.get("location", "Unknown Location"),
+            "score": job.get("score", "N/A"),  # Include score if available
+            "description": job.get("description", "No description available."),
+            "url": job.get("url", "#")
+        })
+
+    # Format the job list as HTML for display
+    job_html = "<ul>"
+    for job in job_list:
+        job_html += f"<li><strong>{job['title']}</strong> at {job['company']} ({job['location']})<br>"
+        job_html += f"Score: {job['score']}<br>"
+        job_html += f"Description: {job['description']}<br>"
+        if job['url'] and job['url'] != "#":
+            job_html += f"<a href='{job['url']}' target='_blank'>Job Link</a>"
+        job_html += "</li><br>"
+    job_html += "</ul>"
+
+    return job_html, jobs
+
+# 新增：保存职位为 jobs.json
+def save_jobs_json(jobs):
+    output_dir = 'output'
+    if not os.path.exists(output_dir):
+        os.makedirs(output_dir)
+    filename = os.path.join(output_dir, 'jobs.json')
+    save_jobs_to_json(jobs, filename)
+    return filename
 
 def render_preview(md_content):
     qr_url = "https://your-portfolio.net"
@@ -322,6 +324,36 @@ body {
 }
 """
 
+# --- 集成找工作功能 ---
+from job_finder import fetch_all_jobs, pre_filter_jobs, rank_jobs_with_gpt
+
+def display_ranked_jobs(desired_roles, locations, user_profile):
+    """
+    获取、预处理并排序职位，并返回排序后的职位列表。
+
+    :param desired_roles: 岗位关键词（逗号分隔）
+    :param locations: 地点（逗号分隔）
+    :param user_profile: 用户画像
+    :return: 排序后的职位列表
+    """
+    profile = {
+        "desired_roles": [role.strip() for role in desired_roles.split(",") if role.strip()],
+        "locations": [location.strip() for location in locations.split(",") if location.strip()]
+    }
+
+    exclude_list = ["Technician", "Developer", "Architect", "Skillbridge", "DBA"]
+
+    # 获取职位
+    all_jobs = fetch_all_jobs(profile)
+
+    # 预处理职位
+    filtered_jobs = pre_filter_jobs(all_jobs, exclude_list)
+
+    # 排序职位
+    ranked_jobs = rank_jobs_with_gpt(filtered_jobs, user_profile)
+
+    return ranked_jobs
+
 with gr.Blocks(css=css) as demo:
     with gr.Row(elem_id="title-container"):
         gr.Markdown("# 🚀 AI Resume Tailor", elem_id="title")
@@ -334,81 +366,122 @@ with gr.Blocks(css=css) as demo:
     jd_signals_state = gr.State({})
     master_content_state = gr.State("")
 
-    # Menu / Inputs at the top, minimized
-    with gr.Row(variant="panel", elem_classes="menu-row"):
-        with gr.Column(scale=4):
-            with gr.Row():
-                master_input = gr.File(label="📄 Master Resume", file_types=[".md"], scale=1)
-                jd_input = gr.File(label="📝 Job Description", file_types=[".txt"], scale=1)
+    with gr.Tabs():
+        # ==================== Tab 1: Resume Tailoring ====================
+        with gr.Tab("✨ 改简历"):
+            # Menu / Inputs at the top, minimized
+            with gr.Row(variant="panel", elem_classes="menu-row"):
+                with gr.Column(scale=4):
+                    with gr.Row():
+                        master_input = gr.File(label="📄 Master Resume", file_types=[".md"], scale=1)
+                        jd_input = gr.File(label="📝 Job Description", file_types=[".txt"], scale=1)
+                        
+                        with gr.Column(scale=1):
+                            section_dropdown = gr.Dropdown(
+                                choices=["General/Full Resume"], 
+                                label="🎯 Section", 
+                                value="General/Full Resume"
+                            )
+                            thoughts_input = gr.Textbox(
+                                label="💡 Thoughts", 
+                                placeholder="Highlight automation...",
+                                lines=1
+                            )
                 
                 with gr.Column(scale=1):
-                    section_dropdown = gr.Dropdown(
-                        choices=["General/Full Resume"], 
-                        label="🎯 Section", 
-                        value="General/Full Resume"
-                    )
-                    thoughts_input = gr.Textbox(
-                        label="💡 Thoughts", 
-                        placeholder="Highlight automation...",
-                        lines=1
-                    )
-        
-        with gr.Column(scale=1):
-            run_btn = gr.Button("✨ AI Tailor", variant="primary")
-            update_btn = gr.Button("🔄 Update PDF", variant="secondary")
-            pdf_output = gr.File(label="📥 Download PDF", interactive=False)
+                    run_btn = gr.Button("✨ AI Tailor", variant="primary")
+                    update_btn = gr.Button("🔄 Update PDF", variant="secondary")
+                    pdf_output = gr.File(label="📥 Download PDF", interactive=False)
 
-    # Main area: JD on Left, Resume on Right
-    with gr.Row():
-        # Left Side: Job Description
-        with gr.Column(scale=1):
-            gr.Markdown("### 📜 Job Description Analysis")
-            jd_display = gr.HTML(label="JD Content")
+            # Main area: JD on Left, Resume on Right
+            with gr.Row():
+                # Left Side: Job Description
+                with gr.Column(scale=1):
+                    gr.Markdown("### 📜 Job Description Analysis")
+                    jd_display = gr.HTML(label="JD Content")
+                    
+                    with gr.Accordion("🔍 Detailed Audit Report", open=False):
+                        audit_json_display = gr.JSON(label="Audit Items")
+                
+                # Right Side: Resume Editor
+                with gr.Column(scale=1):
+                    gr.Markdown("### ✏️ Tailored Resume")
+                    with gr.Tabs():
+                        with gr.Tab("✏️ Edit Markdown"):
+                            md_editor = gr.Code(
+                                label="", 
+                                language="markdown", 
+                                interactive=True,
+                                lines=28,
+                                elem_id="resume-editor"
+                            )
+                        with gr.Tab("👁️ Preview Effect"):
+                            md_preview = gr.HTML(label="Rendered Preview")
+
+            # Update both editor and preview on initial run
+            def initial_run(*args):
+                md, pdf, path, ats_info, audit_info, jd_sigs, master_txt, jd_html = process_resume(*args)
+                preview_html = render_preview(md)
+                verdict = audit_info.get("final_verdict", "N/A").upper()
+                verdict_color = "green" if verdict == "PASS" else "orange" if verdict == "PASS_WITH_WARNINGS" else "red"
+                audit_md = f"Audit: <span style='color:{verdict_color}; font-weight:bold;'>{verdict}</span>"
+                
+                return md, preview_html, pdf, path, ats_info, audit_md, audit_info, jd_sigs, master_txt, jd_html
+
+            master_input.change(get_sections, inputs=[master_input], outputs=[section_dropdown])
+
+            run_btn.click(
+                fn=initial_run,
+                inputs=[master_input, jd_input, section_dropdown, thoughts_input],
+                outputs=[md_editor, md_preview, pdf_output, current_md_path, ats_score_label, audit_verdict_label, audit_json_display, jd_signals_state, master_content_state, jd_display]
+            )
+
+            # Sync editor with preview when editing
+            md_editor.change(fn=render_preview, inputs=[md_editor], outputs=[md_preview])
+
+            update_btn.click(
+                fn=update_pdf,
+                inputs=[md_editor, current_md_path, jd_signals_state, master_content_state],
+                outputs=[pdf_output, ats_score_label, audit_verdict_label, audit_json_display, md_preview]
+            )
+
+        # ==================== Tab 2: Job Search ====================
+        with gr.Tab("🔎 找工作"):
+            with gr.Row():
+                with gr.Column(scale=2):
+                    role_input = gr.Textbox(label="岗位关键词 (逗号分隔)", placeholder="如: CAE Engineer, Data Scientist", lines=2)
+                    location_input = gr.Textbox(label="地点 (逗号分隔)", placeholder="如: California, Remote", lines=2)
+                    search_btn = gr.Button("🔍 搜索职位", variant="primary", scale=1)
+                with gr.Column(scale=3):
+                    job_results = gr.JSON(label="职位列表")
             
-            with gr.Accordion("🔍 Detailed Audit Report", open=False):
-                audit_json_display = gr.JSON(label="Audit Items")
-        
-        # Right Side: Resume Editor
-        with gr.Column(scale=1):
-            gr.Markdown("### ✏️ Tailored Resume")
-            with gr.Tabs():
-                with gr.Tab("✏️ Edit Markdown"):
-                    md_editor = gr.Code(
-                        label="", 
-                        language="markdown", 
-                        interactive=True,
-                        lines=28,
-                        elem_id="resume-editor"
-                    )
-                with gr.Tab("👁️ Preview Effect"):
-                    md_preview = gr.HTML(label="Rendered Preview")
+            search_btn.click(fn=display_ranked_jobs, inputs=[role_input, location_input], outputs=[job_results])
 
-    # Update both editor and preview on initial run
-    def initial_run(*args):
-        md, pdf, path, ats_info, audit_info, jd_sigs, master_txt, jd_html = process_resume(*args)
-        preview_html = render_preview(md)
-        verdict = audit_info.get("final_verdict", "N/A").upper()
-        verdict_color = "green" if verdict == "PASS" else "orange" if verdict == "PASS_WITH_WARNINGS" else "red"
-        audit_md = f"Audit: <span style='color:{verdict_color}; font-weight:bold;'>{verdict}</span>"
-        
-        return md, preview_html, pdf, path, ats_info, audit_md, audit_info, jd_sigs, master_txt, jd_html
+        # ==================== Tab 3: 职位推荐 ====================
+        with gr.Tab("🔎 职位推荐"):
+            gr.Markdown("## 职位推荐与排序")
 
-    master_input.change(get_sections, inputs=[master_input], outputs=[section_dropdown])
+            with gr.Row():
+                desired_roles_input = gr.Textbox(label="岗位关键词 (逗号分隔)", placeholder="如: NVH Engineer, CAE Engineer")
+                locations_input = gr.Textbox(label="地点 (逗号分隔)", placeholder="如: California, Remote")
 
-    run_btn.click(
-        fn=initial_run,
-        inputs=[master_input, jd_input, section_dropdown, thoughts_input],
-        outputs=[md_editor, md_preview, pdf_output, current_md_path, ats_score_label, audit_verdict_label, audit_json_display, jd_signals_state, master_content_state, jd_display]
-    )
+            user_profile_input = gr.Textbox(
+                label="用户画像",
+                placeholder="请输入您的专业背景和技能，例如: Senior CAE Engineer with 15+ years of experience...",
+                lines=5
+            )
 
-    # Sync editor with preview when editing
-    md_editor.change(fn=render_preview, inputs=[md_editor], outputs=[md_preview])
+            search_button = gr.Button("搜索并排序职位")
+            job_results_output = gr.JSON(label="排序后的职位列表")
 
-    update_btn.click(
-        fn=update_pdf,
-        inputs=[md_editor, current_md_path, jd_signals_state, master_content_state],
-        outputs=[pdf_output, ats_score_label, audit_verdict_label, audit_json_display, md_preview]
-    )
+            def on_search(desired_roles, locations, user_profile):
+                return display_ranked_jobs(desired_roles, locations, user_profile)
+
+            search_button.click(
+                fn=on_search,
+                inputs=[desired_roles_input, locations_input, user_profile_input],
+                outputs=[job_results_output]
+            )
 
 if __name__ == "__main__":
     demo.launch(inbrowser=True, theme=gr.themes.Soft(), css=css)

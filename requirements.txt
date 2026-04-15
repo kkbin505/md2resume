@@ -1,7 +1,10 @@
 openai
+anthropic
 python-dotenv
 weasyprint
 markdown
 qrcode
 Pillow
 gradio
+git+https://github.com/Bunsly/JobSpy.git
+requests
