@@ -2,7 +2,7 @@ import os
 import re
 import argparse
 import markdown
-# from openai import OpenAI
+import openai
 import anthropic
 from dotenv import load_dotenv
 from weasyprint import HTML, CSS
@@ -12,6 +12,7 @@ import base64
 import json
 from io import BytesIO
 import ast
+import datetime
 
 class KeywordRegularizer:
     """
@@ -171,6 +172,64 @@ def call_claude(model, system_prompt, user_prompt, temperature=0.7, json_mode=Fa
                 print(f"[call_claude] Fallback also failed: {e2}")
                 raise e2
         raise
+    
+def call_gpt(model, system_prompt, user_prompt, temperature=0.7):
+    """Simple wrapper for OpenAI GPT calls."""
+    openai.api_key = os.getenv("OPENAI_API_KEY")
+    try:
+        response = openai.ChatCompletion.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt}
+            ],
+            temperature=temperature
+        )
+        return response["choices"][0]["message"]["content"]
+    except Exception as e:
+        print(f"[call_gpt] ERROR: {e}")
+        raise
+
+def route_master_resume(jd_content, master_resumes):
+    """
+    Selects the best master resume from the provided pool using GPT-4o-mini.
+    master_resumes: { "filename": "full_path" }
+    """
+    if not master_resumes:
+        return None
+    
+    if len(master_resumes) == 1:
+        return list(master_resumes.values())[0]
+
+    # Prepare summaries for the router
+    resumes_info = []
+    for name, path in master_resumes.items():
+        with open(path, 'r', encoding='utf-8') as f:
+            content = f.read()
+            # Extract first 500 chars as summary
+            summary = content[:500].replace('\n', ' ')
+            resumes_info.append({"name": name, "path": path, "summary": summary})
+
+    system_prompt = "You are an expert career counselor. Your task is to select the most appropriate base resume for a given job description."
+    user_prompt = f"""
+    Available Master Resumes:
+    {json.dumps([{"name": r["name"], "summary": r["summary"]} for r in resumes_info], indent=2)}
+
+    Job Description (partial):
+    {jd_content[:2000]}
+
+    Based on the job description, which master resume is the best starting point? 
+    Respond ONLY with the 'name' of the selected resume. Do not explain.
+    """
+
+    selected_name = call_gpt("gpt-4o-mini", system_prompt, user_prompt).strip()
+    
+    # Try to find the exact match, or fallback to first one if AI hallucinated names
+    for r in resumes_info:
+        if r["name"] in selected_name or selected_name in r["name"]:
+            return r["path"]
+            
+    return list(master_resumes.values())[0]
 
 def extract_json_from_text(text):
     if not text:
@@ -255,6 +314,21 @@ def strip_ai_commentary(text):
             result.append(line)
             i += 1
     return '\n'.join(result)
+
+def get_output_paths(output_dir, company_name):
+    """Generates MD and PDF output paths, appending timestamp if conflict exists."""
+    import datetime
+    base_name = f"resume_{company_name}"
+    md_path = os.path.join(output_dir, f"{base_name}.md")
+    
+    if os.path.exists(md_path):
+        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        md_path = os.path.join(output_dir, f"{base_name}_{timestamp}.md")
+        pdf_path = os.path.join(output_dir, f"{base_name}_{timestamp}.pdf")
+    else:
+        pdf_path = os.path.join(output_dir, f"{base_name}.pdf")
+        
+    return md_path, pdf_path
 
 def post_process_highlighting(text, jd_signals):
     """
@@ -775,8 +849,8 @@ def convert_to_pdf(md_content, output_pdf_path, css_path=None):
 
             /* Skill text items – monospace */
             .list-item {{
-                font-family: 'JetBrains Mono', 'Menlo', 'Consolas', 'Monaco', monospace;
-                font-size: 10pt;
+                font-family: 'Inter', 'Menlo', 'Consolas', 'Monaco', monospace;
+                font-size: 9pt;
                 font-weight: 400;
                 line-height: 1.5;
                 margin: 1px 0;

@@ -11,7 +11,10 @@ from tailor_resume import (
     match_ats, 
     optimize_resume, 
     audit_resume,
-    post_process_highlighting
+    audit_resume,
+    post_process_highlighting,
+    route_master_resume,
+    get_output_paths
 )
 
 import markdown
@@ -23,6 +26,8 @@ import json
 config_path = os.path.join('input', 'config.json')
 with open(config_path, 'r', encoding='utf-8') as f:
     profile = json.load(f)
+    if "desired_roles" not in profile: profile["desired_roles"] = []
+    if "locations" not in profile: profile["locations"] = []
 
 # Load and format the content from master_resume_GM.md
 resume_path = os.path.join('input', 'master_resume_GM.md')
@@ -33,35 +38,28 @@ else:
     formatted_content = "Resume content not found."
 
 def render_jd_html(jd_content, jd_signals=None):
+    """
+    Renders JD content as clean HTML for the preview area, highlighting key signals if provided.
+    """
     if not jd_content:
-        return "<p>No job description provided.</p>"
-    # Fetch all jobs based on the user's profile
-    jobs = fetch_all_jobs(profile)
+        return "<p style='color: #8b949e;'>No job description provided.</p>", []
 
-    # Include detailed job descriptions and scores
-    job_list = []
-    for job in jobs:
-        job_list.append({
-            "title": job.get("title", "Unknown Title"),
-            "company": job.get("company", "Unknown Company"),
-            "location": job.get("location", "Unknown Location"),
-            "score": job.get("score", "N/A"),  # Include score if available
-            "description": job.get("description", "No description available."),
-            "url": job.get("url", "#")
-        })
+    # Simple formatting: preserve line breaks and bold keywords
+    html = jd_content.replace('\n', '<br>')
+    
+    if jd_signals and 'keywords' in jd_signals:
+        for kw in jd_signals['keywords']:
+            # case-insensitive replacement for highlighting
+            import re
+            pattern = re.compile(re.escape(kw), re.IGNORECASE)
+            html = pattern.sub(f"<span style='background: #388bfd33; border-bottom: 2px solid #388bfd; font-weight: bold;'>\g<0></span>", html)
 
-    # Format the job list as HTML for display
-    job_html = "<ul>"
-    for job in job_list:
-        job_html += f"<li><strong>{job['title']}</strong> at {job['company']} ({job['location']})<br>"
-        job_html += f"Score: {job['score']}<br>"
-        job_html += f"Description: {job['description']}<br>"
-        if job['url'] and job['url'] != "#":
-            job_html += f"<a href='{job['url']}' target='_blank'>Job Link</a>"
-        job_html += "</li><br>"
-    job_html += "</ul>"
-
-    return job_html, jobs
+    styled_html = f"""
+    <div style="font-family: 'Inter', sans-serif; color: #e6edf3; line-height: 1.6; font-size: 14px;">
+        {html}
+    </div>
+    """
+    return styled_html, []
 
 # 新增：保存职位为 jobs.json
 def save_jobs_json(jobs):
@@ -114,14 +112,14 @@ def render_preview(md_content):
                 letter-spacing: -0.5px;
             }}
             .resume-preview-container h2 {{ 
-                font-family: 'JetBrains Mono', monospace;
+                font-family: 'Inter', sans-serif;
                 font-size: 11pt; 
                 font-weight: 700;
-                border-bottom: 2px solid #ccc; 
-                margin-top: 15px; 
-                margin-bottom: 5px;
+                border-bottom: 1.5px solid #000; 
+                margin-top: 20px; 
+                margin-bottom: 8px;
                 text-transform: uppercase; 
-                letter-spacing: 0.5px;
+                letter-spacing: 0.8px;
             }}
             .resume-preview-container h3 {{
                 font-family: 'Inter', sans-serif;
@@ -137,12 +135,13 @@ def render_preview(md_content):
             /* First paragraph after h1 as title */
             .resume-preview-container h1 + p {{
                 text-align: center;
-                font-family: 'JetBrains Mono', monospace;
+                font-family: 'Inter', sans-serif;
                 font-size: 10pt;
                 text-transform: uppercase;
                 letter-spacing: 1px;
                 margin-top: 0;
-                color: #555 !important;
+                font-weight: 500;
+                color: #444 !important;
             }}
             /* Second paragraph as contact */
             .resume-preview-container h1 + p + p {{
@@ -162,14 +161,14 @@ def render_preview(md_content):
     """
     return header_html
 
-def process_resume(master_file, jd_file, focus_section, user_thoughts):
-    if master_file is None or jd_file is None:
-        return "Please upload both Master Resume and Job Description.", None, None, "N/A", {}
+def process_resume(master_path, jd_path, focus_section, user_thoughts):
+    if master_path is None or jd_path is None:
+        return "Please provide both Master Resume and Job Description.", None, None, "N/A", {}
     
-    # Save uploaded files temporarily if they are not in the right place
-    master_path = master_file.name
-    jd_path = jd_file.name
-    
+    # Handle Gradio file objects if passed
+    if hasattr(master_path, 'name'): master_path = master_path.name
+    if hasattr(jd_path, 'name'): jd_path = jd_path.name
+
     with open(master_path, 'r', encoding='utf-8') as f:
         master_content = f.read()
     with open(jd_path, 'r', encoding='utf-8') as f:
@@ -196,8 +195,7 @@ def process_resume(master_file, jd_file, focus_section, user_thoughts):
     if not os.path.exists(output_dir):
         os.makedirs(output_dir)
         
-    output_md_path = os.path.join(output_dir, f'resume_{company_name}.md')
-    output_pdf_path = os.path.join(output_dir, f'resume_{company_name}.pdf')
+    output_md_path, output_pdf_path = get_output_paths(output_dir, company_name)
     
     # [Step 4] Tailoring
     md_content = tailor_resume(master_path, jd_path, output_md_path, focus_section, user_thoughts, jd_signals=jd_signals, optimization_data=optimization_data)
@@ -208,12 +206,90 @@ def process_resume(master_file, jd_file, focus_section, user_thoughts):
     # Convert to PDF
     success = convert_to_pdf(md_content, output_pdf_path)
     
-    jd_html = render_jd_html(jd_content, jd_signals)
+    jd_html, _ = render_jd_html(jd_content, jd_signals)
     
     if not success:
         return md_content, None, output_md_path, ats_display + " ❌ PDF Error: File locked. Close the PDF and try again.", audit_report, jd_signals, master_content, jd_html
     
     return md_content, output_pdf_path, output_md_path, ats_display, audit_report, jd_signals, master_content, jd_html
+
+def format_job_details_from_state(full_data, evt: gr.SelectData):
+    """Formats selected job data using the hidden full data state."""
+    if evt.index is None or not full_data or evt.index[0] >= len(full_data):
+        return "点击职位查看详情..."
+    
+    try:
+        job = full_data[evt.index[0]]
+        
+        title = job.get("title", "N/A")
+        company = job.get("company", "N/A")
+        location = job.get("location", "N/A")
+        score = job.get("score", "N/A")
+        url = job.get("url", "#")
+        desc = job.get("description", "No description available")
+        
+        md = f"### 🏢 {title} @ {company}\n"
+        md += f"**📍 Location:** {location} | **📊 Match Score:** {score}\n\n"
+        
+        if url and url != "#":
+            md += f"🔗 **[点击此处打开原始投递网址]({url})**\n\n"
+        
+        md += "---\n"
+        md += f"#### 职位描述 (Job Description):\n\n{desc}"
+        return md
+    except Exception as e:
+        return f"解析详情时出错: {str(e)}"
+
+def run_batch_tailoring(job_df, master_pool_files, full_job_data, progress=gr.Progress()):
+    if job_df is None or len(job_df) == 0:
+        return "No jobs to process."
+    
+    if not master_pool_files:
+        return "Please select at least one Master Resume for the pool."
+
+    if not full_job_data:
+        return "Internal Error: Missing job source data."
+
+    selected_indices = job_df.index[job_df['Select'] == True].tolist()
+    if not selected_indices:
+        return "No jobs selected. Please check the 'Select' box for jobs you like."
+
+    # Map pool names to paths
+    master_resumes = {os.path.basename(f.name): f.name for f in master_pool_files}
+    
+    results = []
+    output_dir = 'output'
+    if not os.path.exists(output_dir): os.makedirs(output_dir)
+    
+    for i, idx in enumerate(selected_indices):
+        job = full_job_data[idx]
+        title = job.get('title', 'Unknown')
+        company = job.get('company', 'Unknown')
+        description = job.get('description', '')
+        
+        progress(i/len(selected_indices), desc=f"Processing {company} - {title}...")
+        
+        # 1. Select best master resume
+        best_master_path = route_master_resume(description, master_resumes)
+        
+        # 2. Save JD to temp file
+        import tempfile
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False, encoding='utf-8') as tmp_jd:
+            tmp_jd.write(description)
+            tmp_jd_path = tmp_jd.name
+            
+        try:
+            # 3. Process
+            res = process_resume(best_master_path, tmp_jd_path, None, None)
+            md_content, pdf_path, md_path, ats_display, audit_report, jd_signals, master_content, jd_html = res
+            
+            results.append(f"✅ <b>{company}</b>: Generated <a href='file:///{os.path.abspath(pdf_path)}' target='_blank'>PDF</a> and <a href='file:///{os.path.abspath(md_path)}' target='_blank'>Markdown</a>. ({ats_display})")
+        except Exception as e:
+            results.append(f"❌ <b>{company}</b>: Error: {str(e)}")
+        finally:
+            if os.path.exists(tmp_jd_path): os.remove(tmp_jd_path)
+            
+    return "<div style='padding: 10px; background: #0d1117; border-radius: 8px; border: 1px solid #30363d;'>" + "<br>".join(results) + "</div>"
 
 def update_pdf(md_content, md_file_path, jd_signals, master_content):
     if not md_file_path:
@@ -258,6 +334,54 @@ def get_sections(master_file):
         content = f.read()
     sections = re.findall(r'^##\s+(.*)', content, re.MULTILINE)
     return gr.update(choices=["General/Full Resume"] + sections, value="General/Full Resume")
+
+def get_profile_templates():
+    """Scans the input directory for profile templates."""
+    input_dir = 'input'
+    if not os.path.exists(input_dir):
+        return []
+    
+    # Matches files like profile_*.md, 用户画像_*.md or any .md that contains "profile" or "画像"
+    templates = []
+    for f in os.listdir(input_dir):
+        if f.endswith('.md'):
+            fl = f.lower()
+            if 'profile' in fl or '画像' in fl:
+                templates.append(f)
+    return sorted(templates)
+
+def load_profile_template(template_name):
+    """Loads a profile template from the input directory."""
+    if not template_name:
+        return "", "", "", "", ""
+    path = os.path.join('input', template_name)
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            content = f.read()
+            roles, locations = parse_profile_fields(content)
+            # Sync both tabs: (content, Tab2_Roles, Tab3_Roles, Tab2_Locs, Tab3_Locs)
+            return content, roles, roles, locations, locations
+    except Exception as e:
+        err = f"Error loading template: {str(e)}"
+        return err, "", "", "", ""
+
+def parse_profile_fields(content):
+    """
+    Parses roles and locations from the profile markdown.
+    """
+    roles = ""
+    locations = ""
+    
+    # Improved regex: matches line starting with keyword, captures until end of line, then strips punctuation
+    roles_match = re.search(r'(?:Target Roles|求职意向|目标职位)\s*[:：]\s*(.*)', content, re.IGNORECASE)
+    if roles_match:
+        roles = roles_match.group(1).strip().rstrip('。.')
+    
+    locs_match = re.search(r'(?:Preferred Locations|期望地点|地点)\s*[:：]\s*(.*)', content, re.IGNORECASE)
+    if locs_match:
+        locations = locs_match.group(1).strip().rstrip('。.')
+        
+    return roles, locations
 
 # Premium CSS for a clean look
 css = """
@@ -317,10 +441,18 @@ body {
     overflow-x: hidden !important;
     white-space: pre-wrap !important;
 }
-/* 处理 Gradio 内部容器的宽度限制 */
 #resume-editor .cm-content {
     max-width: 100% !important;
     white-space: pre-wrap !important;
+}
+.jd-preview-area {
+    background: #161b22 !important;
+    border: 1px solid #30363d !important;
+    border-radius: 8px !important;
+    padding: 15px !important;
+    margin-top: 10px !important;
+    max-height: 400px;
+    overflow-y: auto;
 }
 """
 
@@ -352,19 +484,69 @@ def display_ranked_jobs(desired_roles, locations, user_profile):
     # 排序职位
     ranked_jobs = rank_jobs_with_gpt(filtered_jobs, user_profile)
 
-    return ranked_jobs
+    # 转换为用于展示的 Dataframe (排除 description 以保持界面整洁)
+    df_data = []
+    for job in ranked_jobs:
+        df_data.append({
+            "Select": False,
+            "Score": job.get("score", 0),
+            "Title": job.get("title", ""),
+            "Company": job.get("company", ""),
+            "Location": job.get("location", ""),
+            "URL": job.get("url", "#")
+        })
+    
+    import pandas as pd
+    # 返回: (界面展示用的DF, 包含JD的全量原生数据列表)
+    return pd.DataFrame(df_data), ranked_jobs
 
-with gr.Blocks(css=css) as demo:
+with gr.Blocks() as demo:
     with gr.Row(elem_id="title-container"):
         gr.Markdown("# 🚀 AI Resume Tailor", elem_id="title")
         with gr.Row():
             ats_score_label = gr.Markdown("ATS Score: N/A", elem_id="ats-score")
             audit_verdict_label = gr.Markdown("Audit: N/A", elem_id="audit-verdict")
 
-    # State
+    # [Logic Start] Discover templates and prepare initial values
+    templates = get_profile_templates()
+    default_template = "profile_default.md" if "profile_default.md" in templates else (templates[0] if templates else None)
+    
+    # Sync: (Tab1_Profile, Tab2_Roles, Tab3_Roles, Tab2_Locs, Tab3_Locs)
+    default_vals = load_profile_template(default_template) if default_template else ("", "", "", "", "")
+
+    # State for Job Data
     current_md_path = gr.State("")
     jd_signals_state = gr.State({})
     master_content_state = gr.State("")
+    full_job_data_tab2 = gr.State([])
+    full_job_data_tab3 = gr.State([])
+
+    # Global Configuration Section
+    with gr.Accordion("⚙️ 全局配置与画像设置 (Global Settings)", open=True):
+        with gr.Row():
+            with gr.Column(scale=2):
+                with gr.Row():
+                    user_profile_template = gr.Dropdown(
+                        choices=templates,
+                        label="📋 画像模板",
+                        value=default_template,
+                        scale=3
+                    )
+                    refresh_templates_btn = gr.Button("🔄", scale=1)
+                
+                user_profile_input = gr.Textbox(
+                    label="用户画像 (用于辅助职位排序和简历定制)",
+                    placeholder="请导入模板或手动输入背景描述...",
+                    value=default_vals[0],
+                    lines=4
+                )
+            
+            with gr.Column(scale=1):
+                master_pool_input = gr.File(
+                    label="📚 备选 Master 简历库 (多选，用于批量处理时自动匹配)", 
+                    file_types=[".md"], 
+                    file_count="multiple"
+                )
 
     with gr.Tabs():
         # ==================== Tab 1: Resume Tailoring ====================
@@ -448,39 +630,72 @@ with gr.Blocks(css=css) as demo:
         # ==================== Tab 2: Job Search ====================
         with gr.Tab("🔎 找工作"):
             with gr.Row():
-                with gr.Column(scale=2):
-                    role_input = gr.Textbox(label="岗位关键词 (逗号分隔)", placeholder="如: CAE Engineer, Data Scientist", lines=2)
-                    location_input = gr.Textbox(label="地点 (逗号分隔)", placeholder="如: California, Remote", lines=2)
-                    search_btn = gr.Button("🔍 搜索职位", variant="primary", scale=1)
-                with gr.Column(scale=3):
-                    job_results = gr.JSON(label="职位列表")
+                with gr.Column(scale=1):  # Narrower left column
+                    role_input = gr.Textbox(label="岗位关键词", placeholder="如: CAE Engineer...", value=default_vals[1], lines=2)
+                    location_input = gr.Textbox(label="地点", placeholder="如: California, Remote", value=default_vals[3], lines=1)
+                    search_btn = gr.Button("🔍 搜索职位", variant="primary")
+                
+                with gr.Column(scale=4):  # Wider right column
+                    job_results = gr.Dataframe(
+                        label="搜索结果 (可勾选后在'职位推荐'页批量生成)",
+                        headers=["Select", "Score", "Title", "Company", "Location", "URL"],
+                        datatype=["bool", "number", "str", "str", "str", "str"],
+                        interactive=True
+                    )
+                    job_detail_preview_1 = gr.Markdown("点击上方职位查看完整详情和投递链接...", elem_classes="jd-preview-area")
             
-            search_btn.click(fn=display_ranked_jobs, inputs=[role_input, location_input], outputs=[job_results])
+            search_btn.click(
+                fn=display_ranked_jobs, 
+                inputs=[role_input, location_input, user_profile_input], 
+                outputs=[job_results, full_job_data_tab2]
+            )
+            job_results.select(fn=format_job_details_from_state, inputs=[full_job_data_tab2], outputs=[job_detail_preview_1])
 
         # ==================== Tab 3: 职位推荐 ====================
         with gr.Tab("🔎 职位推荐"):
-            gr.Markdown("## 职位推荐与排序")
+            gr.Markdown("## 职位推荐、勾选与自动生成")
 
             with gr.Row():
-                desired_roles_input = gr.Textbox(label="岗位关键词 (逗号分隔)", placeholder="如: NVH Engineer, CAE Engineer")
-                locations_input = gr.Textbox(label="地点 (逗号分隔)", placeholder="如: California, Remote")
+                with gr.Column(scale=1):  # Narrower left column
+                    desired_roles_input = gr.Textbox(label="岗位关键词", placeholder="如: NVH Engineer...", value=default_vals[2])
+                    locations_input = gr.Textbox(label="地点", placeholder="如: California, Remote", value=default_vals[4])
+                    search_button = gr.Button("🔍 搜索并精准排序职位", variant="primary")
+                    batch_run_btn = gr.Button("⚡ 开始批量生成简历", variant="secondary")
+                    batch_status = gr.HTML(label="执行状态")
 
-            user_profile_input = gr.Textbox(
-                label="用户画像",
-                placeholder="请输入您的专业背景和技能，例如: Senior CAE Engineer with 15+ years of experience...",
-                lines=5
-            )
-
-            search_button = gr.Button("搜索并排序职位")
-            job_results_output = gr.JSON(label="排序后的职位列表")
-
-            def on_search(desired_roles, locations, user_profile):
-                return display_ranked_jobs(desired_roles, locations, user_profile)
+                with gr.Column(scale=4):  # Wider right column
+                    job_results_output = gr.Dataframe(
+                        label="职位列表 (勾选后点击下方按钮生成)",
+                        headers=["Select", "Score", "Title", "Company", "Location", "URL"],
+                        datatype=["bool", "number", "str", "str", "str", "str"],
+                        interactive=True,
+                        column_widths=["8%", "8%", "22%", "22%", "20%", "20%"]
+                    )
+                    job_detail_preview_2 = gr.Markdown("点击上方职位查看完整详情和投递链接...", elem_classes="jd-preview-area")
 
             search_button.click(
-                fn=on_search,
+                fn=display_ranked_jobs,
                 inputs=[desired_roles_input, locations_input, user_profile_input],
-                outputs=[job_results_output]
+                outputs=[job_results_output, full_job_data_tab3]
+            )
+            job_results_output.select(fn=format_job_details_from_state, inputs=[full_job_data_tab3], outputs=[job_detail_preview_2])
+            
+            batch_run_btn.click(
+                fn=run_batch_tailoring,
+                inputs=[job_results_output, master_pool_input, full_job_data_tab3],
+                outputs=[batch_status]
+            )
+
+            # Profile template logic: sync Profile Content, Roles, and Locations
+            user_profile_template.change(
+                fn=load_profile_template,
+                inputs=[user_profile_template],
+                outputs=[user_profile_input, role_input, desired_roles_input, location_input, locations_input]
+            )
+            
+            refresh_templates_btn.click(
+                fn=lambda: gr.update(choices=get_profile_templates()),
+                outputs=[user_profile_template]
             )
 
 if __name__ == "__main__":

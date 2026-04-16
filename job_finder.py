@@ -10,17 +10,48 @@ import re
 ADZUNA_APP_ID = os.environ.get("ADZUNA_APP_ID", "")
 ADZUNA_API_KEY = os.environ.get("ADZUNA_API_KEY", "")
 
+def extract_json(text):
+    """Robustly extract JSON list/dict from LLM response text."""
+    # Method 1: Search for JSON markdown block
+    json_match = re.search(r"```json\s*(.*?)\s*```", text, re.DOTALL)
+    if json_match:
+        return json_match.group(1).strip()
+    
+    # Method 2: Search for any code block
+    any_code_match = re.search(r"```\s*(.*?)\s*```", text, re.DOTALL)
+    if any_code_match:
+        return any_code_match.group(1).strip()
+    
+    # Method 3: Find first '[' or '{' and last ']' or '}'
+    bracket_match = re.search(r"([\[\{].*[\]\}])", text, re.DOTALL)
+    if bracket_match:
+        return bracket_match.group(1).strip()
+        
+    # Method 4: Return as is (maybe it's raw JSON)
+    return text.strip()
+
 def fetch_jobs_jobspy(role, location):
-    jobs_df = scrape_jobs(
-        site_type=[Site.INDEED, Site.LINKEDIN],
-        search_term=role,
-        location=location,
-        results_wanted=20  # 减少爬取数量以加快速度
-    )
-    # Convert DataFrame to list of dictionaries
-    if isinstance(jobs_df, list):
-        return jobs_df
-    return jobs_df.to_dict('records') if len(jobs_df) > 0 else []
+    try:
+        # JobSpy can fail if the location string (like 'US') is not recognized by a specific site
+        jobs_df = scrape_jobs(
+            site_type=[Site.INDEED, Site.LINKEDIN],
+            search_term=role,
+            location=location,
+            results_wanted=20  # 减少爬取数量以加快速度
+        )
+        
+        # Mapping JobSpy's 'job_url' to 'url' for consistency across all sources
+        if not jobs_df.empty:
+            if 'job_url' in jobs_df.columns:
+                jobs_df.rename(columns={'job_url': 'url'}, inplace=True)
+            
+        # Convert DataFrame to list of dictionaries
+        if isinstance(jobs_df, list):
+            return jobs_df
+        return jobs_df.to_dict('records') if not jobs_df.empty else []
+    except Exception as e:
+        print(f"JobSpy search failed for {role} in {location}: {e}")
+        return []
 
 def fetch_jobs_adzuna(role, location):
     url = "https://api.adzuna.com/v1/api/jobs/us/search/1"
@@ -101,9 +132,12 @@ def rank_jobs_with_gpt(jobs, user_profile):
 
     # 缩短职位描述内容
     def truncate_description(description, max_length=100):
-        if len(description) > max_length:
-            return description[:max_length] + "..."
-        return description
+        if description is None:
+            return ""
+        desc_str = str(description)
+        if len(desc_str) > max_length:
+            return desc_str[:max_length] + "..."
+        return desc_str
 
     simplified_jobs = [
         {
@@ -141,29 +175,37 @@ def rank_jobs_with_gpt(jobs, user_profile):
     raw_response = response["choices"][0]["message"]["content"]
 
     try:
-        # Extract JSON block from the raw response
-        json_match = re.search(r"```json\n(.*?)\n```", raw_response, re.DOTALL)
-        if not json_match:
-            raise ValueError("No JSON block found in the response.")
-
-        json_data = json_match.group(1)
-        ranked_jobs = json.loads(json_data)
+        json_data = extract_json(raw_response)
+        ranked_jobs_summary = json.loads(json_data)
 
         # Merge additional fields from the original job data
-        for ranked_job in ranked_jobs:
-            for job in jobs:
-                if ranked_job["title"] == job.get("title"):
-                    ranked_job.update({
-                        "company": job.get("company"),
-                        "location": job.get("location")
-                        # "description": job.get("description", "No description available.")
+        final_ranked = []
+        for ranked_item in ranked_jobs_summary:
+            match_found = False
+            for original_job in jobs:
+                if ranked_item.get("title") == original_job.get("title"):
+                    ranked_item.update({
+                        "company": original_job.get("company"),
+                        "location": original_job.get("location"),
+                        "description": original_job.get("description", "No description available."),
+                        "url": original_job.get("url", "#"),
+                        "score": ranked_item.get("score", 0)
                     })
+                    final_ranked.append(ranked_item)
+                    match_found = True
                     break
+            
+            # If no perfect title match, still include it if it has a score
+            if not match_found and "title" in ranked_item:
+                 final_ranked.append(ranked_item)
 
-    except (json.JSONDecodeError, ValueError) as e:
-        raise ValueError(f"Error parsing JSON response: {e}\nRaw response: {raw_response}")
+        # Sort by score descending
+        final_ranked.sort(key=lambda x: x.get("score", 0), reverse=True)
+        return final_ranked
 
-    return ranked_jobs
+    except Exception as e:
+        print(f"Error parsing GPT ranking response: {e}\nRaw content: {raw_response}")
+        return jobs
 
 # 示例调用
 if __name__ == "__main__":
