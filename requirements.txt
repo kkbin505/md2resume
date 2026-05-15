@@ -1,4 +1,3 @@
-openai
 anthropic
 python-dotenv
 weasyprint
@@ -10,3 +9,9 @@ git+https://github.com/Bunsly/JobSpy.git
 requests
 pandas
 beautifulsoup4
+gspread
+google-auth
+google-auth-oauthlib
+google-auth-httplib2
+python-telegram-bot
+APScheduler

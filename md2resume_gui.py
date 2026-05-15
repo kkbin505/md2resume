@@ -18,9 +18,16 @@ from tailor_resume import (
 )
 
 import markdown
-from job_finder import save_jobs_to_json, fetch_all_jobs, pre_filter_jobs, rank_jobs_with_gpt
-
 import json
+import time
+from job_finder import JobTracker, save_jobs_to_json, fetch_all_jobs, fetch_all_jobs_generator, pre_filter_jobs, rank_jobs_with_gpt
+
+# Initialize Job Tracker
+# You can set spreadsheet_name and credentials_path via .env or config.json
+DEFAULT_CREDS = r"D:\LiZhen\Github\SimpleClaw\assistant\credentials\credentials.json"
+GOOGLE_CREDS = os.environ.get("GOOGLE_SHEETS_CREDENTIALS_PATH", DEFAULT_CREDS)
+GOOGLE_SHEET_NAME = os.environ.get("GOOGLE_SHEET_NAME", "Job Tracking")
+tracker = JobTracker(spreadsheet_name=GOOGLE_SHEET_NAME, credentials_path=GOOGLE_CREDS)
 
 # 加载用户配置文件
 config_path = os.path.join('input', 'config.json')
@@ -52,7 +59,7 @@ def render_jd_html(jd_content, jd_signals=None):
             # case-insensitive replacement for highlighting
             import re
             pattern = re.compile(re.escape(kw), re.IGNORECASE)
-            html = pattern.sub(f"<span style='background: #388bfd33; border-bottom: 2px solid #388bfd; font-weight: bold;'>\g<0></span>", html)
+            html = pattern.sub(r"<span style='background: #388bfd33; border-bottom: 2px solid #388bfd; font-weight: bold;'>\g<0></span>", html)
 
     styled_html = f"""
     <div style="font-family: 'Inter', sans-serif; color: #e6edf3; line-height: 1.6; font-size: 14px;">
@@ -283,6 +290,9 @@ def run_batch_tailoring(job_df, master_pool_files, full_job_data, progress=gr.Pr
             res = process_resume(best_master_path, tmp_jd_path, None, None)
             md_content, pdf_path, md_path, ats_display, audit_report, jd_signals, master_content, jd_html = res
             
+            # 4. Mark as applied in tracker
+            tracker.mark_applied(job.get('url'))
+            
             results.append(f"✅ <b>{company}</b>: Generated <a href='file:///{os.path.abspath(pdf_path)}' target='_blank'>PDF</a> and <a href='file:///{os.path.abspath(md_path)}' target='_blank'>Markdown</a>. ({ats_display})")
         except Exception as e:
             results.append(f"❌ <b>{company}</b>: Error: {str(e)}")
@@ -457,48 +467,104 @@ body {
 """
 
 # --- 集成找工作功能 ---
-from job_finder import fetch_all_jobs, pre_filter_jobs, rank_jobs_with_gpt
+import time
+from job_finder import JobTracker, save_jobs_to_json, fetch_all_jobs, fetch_all_jobs_generator, pre_filter_jobs, rank_jobs_with_gpt
 
-def display_ranked_jobs(desired_roles, locations, user_profile):
+def display_ranked_jobs(desired_roles, locations, user_profile, use_gpt=True):
     """
-    获取、预处理并排序职位，并返回排序后的职位列表。
-
-    :param desired_roles: 岗位关键词（逗号分隔）
-    :param locations: 地点（逗号分隔）
-    :param user_profile: 用户画像
-    :return: 排序后的职位列表
+    获取、预处理并显示职位。支持流式更新（每 5 秒刷新一次）。
     """
-    profile = {
-        "desired_roles": [role.strip() for role in desired_roles.split(",") if role.strip()],
-        "locations": [location.strip() for location in locations.split(",") if location.strip()]
-    }
-
-    exclude_list = ["Technician", "Developer", "Architect", "Skillbridge", "DBA"]
-
-    # 获取职位
-    all_jobs = fetch_all_jobs(profile)
-
-    # 预处理职位
-    filtered_jobs = pre_filter_jobs(all_jobs, exclude_list)
-
-    # 排序职位
-    ranked_jobs = rank_jobs_with_gpt(filtered_jobs, user_profile)
-
-    # 转换为用于展示的 Dataframe (排除 description 以保持界面整洁)
-    df_data = []
-    for job in ranked_jobs:
-        df_data.append({
-            "Select": False,
-            "Score": job.get("score", 0),
-            "Title": job.get("title", ""),
-            "Company": job.get("company", ""),
-            "Location": job.get("location", ""),
-            "URL": job.get("url", "#")
-        })
-    
     import pandas as pd
-    # 返回: (界面展示用的DF, 包含JD的全量原生数据列表)
-    return pd.DataFrame(df_data), ranked_jobs
+    import traceback
+    
+    if use_gpt:
+        cols = ["Select", "Score", "Status", "Resume", "Title", "Company", "Location", "URL"]
+    else:
+        cols = ["Select", "Status", "Resume", "Title", "Company", "Location", "URL"]
+
+    try:
+        profile = {
+            "desired_roles": [role.strip() for role in desired_roles.split(",") if role.strip()],
+            "locations": [location.strip() for location in locations.split(",") if location.strip()]
+        }
+        exclude_list = ["Technician", "Developer", "Architect", "Skillbridge", "DBA"]
+        
+        all_found_jobs = []
+        last_yield_time = time.time()
+
+        # 流式抓取
+        for batch_jobs in fetch_all_jobs_generator(profile):
+            if not batch_jobs:
+                continue
+                
+            # 预处理与去重同步
+            filtered = pre_filter_jobs(batch_jobs, exclude_list)
+            processed = tracker.add_jobs(filtered)
+            all_found_jobs.extend(processed)
+            
+            # 每 5 秒强制刷新一次界面
+            if time.time() - last_yield_time > 5:
+                df_data = []
+                for job in all_found_jobs:
+                    row = {
+                        "Select": False,
+                        "Status": job.get("tracking_status", "New"),
+                        "Resume": job.get("resume_generated", "No"),
+                        "Title": job.get("title", ""),
+                        "Company": job.get("company", ""),
+                        "Location": job.get("location", ""),
+                        "URL": job.get("url", "#")
+                    }
+                    if use_gpt: row["Score"] = 0
+                    df_data.append(row)
+                
+                df = pd.DataFrame(df_data, columns=cols)
+                yield df, all_found_jobs
+                last_yield_time = time.time()
+
+        # 抓取结束后的最终处理
+        if use_gpt and all_found_jobs:
+            # GPT 模式：对所有抓取到的职位进行打分重排
+            final_jobs = rank_jobs_with_gpt(all_found_jobs, user_profile)
+        else:
+            final_jobs = all_found_jobs
+
+        # 生成最终表格
+        df_data = []
+        for job in final_jobs:
+            row = {
+                "Select": False,
+                "Status": job.get("tracking_status", "New"),
+                "Resume": job.get("resume_generated", "No"),
+                "Title": job.get("title", ""),
+                "Company": job.get("company", ""),
+                "Location": job.get("location", ""),
+                "URL": job.get("url", "#")
+            }
+            if use_gpt: row["Score"] = job.get("score", 0)
+            df_data.append(row)
+        
+        # 显式构造 DataFrame 并选择列，处理搜索结果为空的情况
+        df = pd.DataFrame(df_data, columns=cols)
+        yield df, final_jobs
+
+    except Exception as e:
+        error_msg = f"发生致命错误: {str(e)}\n{traceback.format_exc()}"
+        print(error_msg)
+        # 构造一个包含错误信息的行显示在表格中
+        err_row = {c: "ERROR" for c in cols}
+        err_row["Title"] = f"CRITICAL ERROR: {str(e)}"
+        err_row["Company"] = "Click terminal for details"
+        df_err = pd.DataFrame([err_row], columns=cols)
+        yield df_err, []
+
+def search_jobs_tab2(role, location, profile):
+    """Wrapper for Tab 2 search to handle generator yielding correctly."""
+    yield from display_ranked_jobs(role, location, profile, use_gpt=False)
+
+def search_jobs_tab3(role, location, profile):
+    """Wrapper for Tab 3 search to handle generator yielding correctly."""
+    yield from display_ranked_jobs(role, location, profile, use_gpt=True)
 
 with gr.Blocks() as demo:
     with gr.Row(elem_id="title-container"):
@@ -638,14 +704,14 @@ with gr.Blocks() as demo:
                 with gr.Column(scale=4):  # Wider right column
                     job_results = gr.Dataframe(
                         label="搜索结果 (可勾选后在'职位推荐'页批量生成)",
-                        headers=["Select", "Score", "Title", "Company", "Location", "URL"],
-                        datatype=["bool", "number", "str", "str", "str", "str"],
+                        headers=["Select", "Status", "Resume", "Title", "Company", "Location", "URL"],
+                        datatype=["bool", "str", "str", "str", "str", "str", "str"],
                         interactive=True
                     )
                     job_detail_preview_1 = gr.Markdown("点击上方职位查看完整详情和投递链接...", elem_classes="jd-preview-area")
             
             search_btn.click(
-                fn=display_ranked_jobs, 
+                fn=search_jobs_tab2, 
                 inputs=[role_input, location_input, user_profile_input], 
                 outputs=[job_results, full_job_data_tab2]
             )
@@ -666,15 +732,15 @@ with gr.Blocks() as demo:
                 with gr.Column(scale=4):  # Wider right column
                     job_results_output = gr.Dataframe(
                         label="职位列表 (勾选后点击下方按钮生成)",
-                        headers=["Select", "Score", "Title", "Company", "Location", "URL"],
-                        datatype=["bool", "number", "str", "str", "str", "str"],
+                        headers=["Select", "Score", "Status", "Resume", "Title", "Company", "Location", "URL"],
+                        datatype=["bool", "number", "str", "str", "str", "str", "str", "str"],
                         interactive=True,
-                        column_widths=["8%", "8%", "22%", "22%", "20%", "20%"]
+                        column_widths=["6%", "6%", "10%", "10%", "18%", "18%", "16%", "16%"]
                     )
                     job_detail_preview_2 = gr.Markdown("点击上方职位查看完整详情和投递链接...", elem_classes="jd-preview-area")
 
             search_button.click(
-                fn=display_ranked_jobs,
+                fn=search_jobs_tab3,
                 inputs=[desired_roles_input, locations_input, user_profile_input],
                 outputs=[job_results_output, full_job_data_tab3]
             )

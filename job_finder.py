@@ -1,10 +1,161 @@
-# job_finder.py
-from jobspy import scrape_jobs, Site
-import requests
-import os
-import openai
 import json
 import re
+import os
+import requests
+from openai import OpenAI
+from jobspy import scrape_jobs, Site
+import gspread
+from google.oauth2.service_account import Credentials as ServiceAccountCredentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials as UserCredentials
+from datetime import datetime
+
+class JobTracker:
+    def __init__(self, json_path='output/master_jobs.json', spreadsheet_name=None, credentials_path=None, token_path=None):
+        self.json_path = json_path
+        self.spreadsheet_name = spreadsheet_name
+        self.credentials_path = credentials_path
+        self.token_path = token_path or (os.path.join(os.path.dirname(credentials_path), 'token.json') if credentials_path else None)
+        self.jobs = self.load_local_jobs()
+        self.gc = None
+        self.sheet = None
+
+        if credentials_path and os.path.exists(credentials_path):
+            try:
+                scopes = [
+                    'https://www.googleapis.com/auth/spreadsheets',
+                    'https://www.googleapis.com/auth/drive.file'
+                ]
+                
+                creds = None
+                # Check if it's a Service Account or OAuth2 User Creds
+                with open(credentials_path, 'r') as f:
+                    creds_data = json.load(f)
+                
+                if 'type' in creds_data and creds_data['type'] == 'service_account':
+                    # Service Account Logic
+                    creds = ServiceAccountCredentials.from_service_account_file(credentials_path, scopes=scopes)
+                elif 'installed' in creds_data or 'web' in creds_data:
+                    # OAuth2 User Logic
+                    if self.token_path and os.path.exists(self.token_path):
+                        creds = UserCredentials.from_authorized_user_file(self.token_path, scopes)
+                    
+                    # If there are no (valid) credentials available, let the user log in.
+                    if not creds or not creds.valid:
+                        try:
+                            if creds and creds.expired and creds.refresh_token:
+                                print("Refreshing Google API token...")
+                                creds.refresh(Request())
+                            else:
+                                raise Exception("New auth needed")
+                        except Exception:
+                            print("Google API Permission Required (or Scope Mismatch): Opening browser for authorization...")
+                            flow = InstalledAppFlow.from_client_secrets_file(credentials_path, scopes)
+                            creds = flow.run_local_server(port=0, success_message='Authorization successful! You can close this window.')
+                        
+                        # Save the credentials for the next run
+                        with open(self.token_path, 'w') as token:
+                            token.write(creds.to_json())
+                        print("Google API token saved successfully.")
+
+                if creds:
+                    self.gc = gspread.authorize(creds)
+                    if spreadsheet_name:
+                        try:
+                            self.sheet = self.gc.open(spreadsheet_name).get_worksheet(0)
+                        except gspread.SpreadsheetNotFound:
+                            self.sheet = self.gc.create(spreadsheet_name).get_worksheet(0)
+                            self.init_sheet_header()
+            except Exception as e:
+                print(f"Failed to initialize Google Sheets: {e}")
+
+    def load_local_jobs(self):
+        if os.path.exists(self.json_path):
+            with open(self.json_path, 'r', encoding='utf-8') as f:
+                try:
+                    return json.load(f)
+                except:
+                    return []
+        return []
+
+    def save_local_jobs(self):
+        os.makedirs(os.path.dirname(self.json_path), exist_ok=True)
+        import datetime
+        def date_handler(obj):
+            if isinstance(obj, (datetime.date, datetime.datetime)):
+                return obj.isoformat()
+            return str(obj)
+            
+        with open(self.json_path, 'w', encoding='utf-8') as f:
+            json.dump(self.jobs, f, ensure_ascii=False, indent=2, default=date_handler)
+
+    def init_sheet_header(self):
+        if self.sheet:
+            headers = ["Date Found", "Title", "Company", "Location", "URL", "Score", "Status", "Resume Generated", "Description"]
+            self.sheet.insert_row(headers, 1)
+
+    def add_jobs(self, new_jobs):
+        """Adds new jobs, labels duplicates if already present."""
+        seen_urls = {job.get('url') for job in self.jobs if job.get('url')}
+        date_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        processed_jobs = []
+        for job in new_jobs:
+            url = job.get('url')
+            if url in seen_urls:
+                job['tracking_status'] = "Previously Found"
+                # Update existing job description or other fields if needed, but for now we just label
+            else:
+                job['tracking_status'] = "New"
+                job['resume_generated'] = "No"
+                job['date_found'] = date_str
+                self.jobs.append(job)
+                seen_urls.add(url)
+                self.sync_job_to_sheet(job)
+            processed_jobs.append(job)
+        
+        self.save_local_jobs()
+        return processed_jobs
+
+    def sync_job_to_sheet(self, job):
+        if self.sheet:
+            try:
+                row = [
+                    job.get('date_found', ''),
+                    job.get('title', ''),
+                    job.get('company', ''),
+                    job.get('location', ''),
+                    job.get('url', ''),
+                    job.get('score', ''),
+                    job.get('tracking_status', 'New'),
+                    job.get('resume_generated', 'No'),
+                    job.get('description', '')[:500] # Truncate for sheet
+                ]
+                self.sheet.append_row(row)
+            except Exception as e:
+                print(f"Failed to sync to sheet: {e}")
+
+    def mark_applied(self, url):
+        for job in self.jobs:
+            if job.get('url') == url:
+                job['tracking_status'] = "Applied"
+                job['resume_generated'] = "Yes"
+                self.save_local_jobs()
+                self.update_sheet_job(url, "Applied", "Yes")
+                break
+
+    def update_sheet_job(self, url, status, resume_gen):
+        if not self.sheet: return
+        try:
+            # Find the row with the URL
+            cell = self.sheet.find(url)
+            if cell:
+                # Assuming URL is in column 5, status is 7, resume_generated is 8
+                self.sheet.update_cell(cell.row, 7, status)
+                self.sheet.update_cell(cell.row, 8, resume_gen)
+        except Exception as e:
+            print(f"Failed to update sheet: {e}")
 
 # 请将以下 ADZUNA_APP_ID 和 ADZUNA_API_KEY 替换为你的真实密钥
 ADZUNA_APP_ID = os.environ.get("ADZUNA_APP_ID", "")
@@ -54,28 +205,34 @@ def fetch_jobs_jobspy(role, location):
         return []
 
 def fetch_jobs_adzuna(role, location):
-    url = "https://api.adzuna.com/v1/api/jobs/us/search/1"
-    params = { 
-        "app_id": ADZUNA_APP_ID, 
-        "app_key": ADZUNA_API_KEY, 
-        "what": role, 
-        "where": location, 
-        "results_per_page": 50, 
-        "content-type": "application/json" 
-    }
-    response = requests.get(url, params=params)
-    if response.ok:
-        data = response.json()
-        return data.get("results", [])
+    try:
+        url = "https://api.adzuna.com/v1/api/jobs/us/search/1"
+        params = { 
+            "app_id": ADZUNA_APP_ID, 
+            "app_key": ADZUNA_API_KEY, 
+            "what": role, 
+            "where": location, 
+            "results_per_page": 50, 
+            "content-type": "application/json" 
+        }
+        response = requests.get(url, params=params, timeout=10)
+        if response.ok:
+            data = response.json()
+            return data.get("results", [])
+    except Exception as e:
+        print(f"Adzuna search failed: {e}")
     return []
 
 def fetch_jobs_remoteok(keyword):
-    url = "https://remoteok.com/api"
-    response = requests.get(url)
-    if response.ok:
-        jobs = response.json()
-        # 过滤远程职位
-        return [job for job in jobs if isinstance(job, dict) and keyword.lower() in job.get("position", "").lower()]
+    try:
+        url = "https://remoteok.com/api"
+        response = requests.get(url, timeout=10)
+        if response.ok:
+            jobs = response.json()
+            # 过滤远程职位
+            return [job for job in jobs if isinstance(job, dict) and keyword.lower() in job.get("position", "").lower()]
+    except Exception as e:
+        print(f"RemoteOK search failed: {e}")
     return []
 
 def deduplicate(jobs):
@@ -103,13 +260,20 @@ def pre_filter_jobs(jobs, exclude_list):
             filtered_jobs.append(job)
     return filtered_jobs
 
-def fetch_all_jobs(profile):
-    all_jobs = []
+def fetch_all_jobs_generator(profile):
+    """Generator that yields jobs from each site/role/location combination."""
     for role in profile["desired_roles"]:
         for location in profile["locations"]:
-            all_jobs += fetch_jobs_jobspy(role, location)
-            all_jobs += fetch_jobs_adzuna(role, location)
-        all_jobs += fetch_jobs_remoteok(role)
+            # Yield results from each source separately for smoother streaming
+            yield fetch_jobs_jobspy(role, location)
+            yield fetch_jobs_adzuna(role, location)
+        yield fetch_jobs_remoteok(role)
+
+def fetch_all_jobs(profile):
+    """Backward compatible wrapper for fetch_all_jobs."""
+    all_jobs = []
+    for jobs in fetch_all_jobs_generator(profile):
+        all_jobs.extend(jobs)
     return deduplicate(all_jobs)
 
 # 保存职位信息为JSON文件
@@ -125,7 +289,7 @@ def rank_jobs_with_gpt(jobs, user_profile):
     :param user_profile: 用户画像（字符串）
     :return: 按匹配度排序的职位列表
     """
-    openai.api_key = os.environ.get("OPENAI_API_KEY", "")
+    client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY", ""))
 
     # 限制职位列表的长度
     jobs = jobs[:10]  # 考虑前 5 个职位
@@ -163,16 +327,16 @@ def rank_jobs_with_gpt(jobs, user_profile):
     ]
     """
 
-    response = openai.ChatCompletion.create(
+    response = client.chat.completions.create(
         model="gpt-4o-mini",  # 使用 GPT-4o-mini 模型
         messages=[
             {"role": "system", "content": "你是一个职业匹配助手。"},
             {"role": "user", "content": prompt}
         ],
-        max_tokens=500  # 增加输出 token 数量
+        max_completion_tokens=500  # 增加输出 token 数量
     )
 
-    raw_response = response["choices"][0]["message"]["content"]
+    raw_response = response.choices[0].message.content
 
     try:
         json_data = extract_json(raw_response)
